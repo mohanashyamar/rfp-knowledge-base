@@ -1,0 +1,46 @@
+# Virtual Environment
+venv/
+.venv/
+env/
+
+# Python Cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Environment / Secrets
+.env
+.claude_desktop_path
+
+# Databases and large files (keep models/README.md + .gitkeep in git)
+models/*
+!models/README.md
+!models/.gitkeep
+vector_db/
+vector_db/**
+*.sqlite3
+*.pkl
+logs/
+# Uploaded RFP documents (never commit client files)
+knowledge_base/**
+!knowledge_base/.gitkeep
+*.log
+
+# Temp files
+scratch/
+.tempmediaStorage/
+tmp_inspect_quant.py
+server_test_out.txt
+server_test_err.txt
+
+# Node / UI build
+ui/node_modules/
+ui/dist/
+
+# OS generated files
+.DS_Store
+Thumbs.db

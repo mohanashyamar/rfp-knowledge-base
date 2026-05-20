@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HF → E2E Model Manager</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #0d0f14; --surface: #161b27; --surface2: #1e2536;
+    --border: #2a3347; --accent: #6366f1; --accent2: #8b5cf6;
+    --green: #22c55e; --red: #ef4444; --yellow: #f59e0b;
+    --text: #e2e8f0; --muted: #64748b;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: 'Inter', sans-serif; min-height: 100vh; }
+
+  /* Layout */
+  .app { display: grid; grid-template-columns: 280px 1fr; min-height: 100vh; }
+  .sidebar { background: var(--surface); border-right: 1px solid var(--border); padding: 24px 16px; display: flex; flex-direction: column; gap: 8px; }
+  .main { padding: 32px; overflow-y: auto; }
+
+  /* Logo */
+  .logo { display: flex; align-items: center; gap: 10px; padding: 12px; margin-bottom: 16px; }
+  .logo-icon { width: 36px; height: 36px; background: linear-gradient(135deg, var(--accent), var(--accent2)); border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 18px; }
+  .logo-text { font-weight: 700; font-size: 15px; }
+  .logo-sub { font-size: 11px; color: var(--muted); }
+
+  /* Nav */
+  .nav-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; cursor: pointer; font-size: 14px; color: var(--muted); transition: all 0.2s; }
+  .nav-item:hover, .nav-item.active { background: var(--surface2); color: var(--text); }
+  .nav-item.active { color: var(--accent); }
+  .nav-item span { font-size: 18px; }
+
+  /* Pages */
+  .page { display: none; }
+  .page.active { display: block; }
+  .page-title { font-size: 24px; font-weight: 700; margin-bottom: 4px; }
+  .page-sub { color: var(--muted); font-size: 14px; margin-bottom: 28px; }
+
+  /* Cards */
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  .card-title { font-size: 14px; font-weight: 600; margin-bottom: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+
+  /* Inputs */
+  .input-row { display: flex; gap: 10px; margin-bottom: 12px; }
+  input, select { background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; color: var(--text); padding: 10px 14px; font-size: 14px; font-family: inherit; width: 100%; outline: none; transition: border 0.2s; }
+  input:focus, select:focus { border-color: var(--accent); }
+  .input-half { width: 50%; }
+
+  /* Buttons */
+  .btn { padding: 10px 20px; border-radius: 8px; border: none; cursor: pointer; font-size: 14px; font-weight: 600; font-family: inherit; transition: all 0.2s; display: inline-flex; align-items: center; gap: 8px; }
+  .btn-primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: white; }
+  .btn-primary:hover { opacity: 0.85; transform: translateY(-1px); }
+  .btn-secondary { background: var(--surface2); color: var(--text); border: 1px solid var(--border); }
+  .btn-secondary:hover { border-color: var(--accent); color: var(--accent); }
+  .btn-danger { background: var(--red); color: white; }
+  .btn-sm { padding: 6px 12px; font-size: 12px; }
+
+  /* Model Search Results */
+  .model-grid { display: grid; gap: 12px; }
+  .model-card { background: var(--surface2); border: 1px solid var(--border); border-radius: 10px; padding: 16px; cursor: pointer; transition: all 0.2s; }
+  .model-card:hover { border-color: var(--accent); transform: translateY(-2px); box-shadow: 0 4px 20px rgba(99,102,241,0.15); }
+  .model-card.selected { border-color: var(--accent); background: rgba(99,102,241,0.08); }
+  .model-name { font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+  .model-meta { display: flex; gap: 16px; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .model-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+  .tag { background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 2px 8px; font-size: 11px; color: var(--muted); }
+
+  /* Progress */
+  .progress-bar { background: var(--surface2); border-radius: 99px; height: 8px; overflow: hidden; margin: 10px 0; }
+  .progress-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent2)); border-radius: 99px; transition: width 0.5s ease; }
+  .status-badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 99px; font-size: 12px; font-weight: 600; }
+  .status-running { background: rgba(99,102,241,0.15); color: var(--accent); }
+  .status-done { background: rgba(34,197,94,0.15); color: var(--green); }
+  .status-error { background: rgba(239,68,68,0.15); color: var(--red); }
+  .logs { background: #0a0c12; border-radius: 8px; padding: 12px; font-family: monospace; font-size: 12px; max-height: 200px; overflow-y: auto; line-height: 1.6; color: #94a3b8; }
+
+  /* Table */
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; padding: 10px 12px; color: var(--muted); font-weight: 500; border-bottom: 1px solid var(--border); }
+  td { padding: 10px 12px; border-bottom: 1px solid rgba(42,51,71,0.5); }
+  tr:hover td { background: var(--surface2); }
+
+  /* Divider */
+  .divider { height: 1px; background: var(--border); margin: 20px 0; }
+  .flex { display: flex; } .gap-2 { gap: 8px; } .items-center { align-items: center; }
+  .ml-auto { margin-left: auto; } .mb-3 { margin-bottom: 12px; }
+  .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid rgba(255,255,255,0.3); border-top-color: white; border-radius: 50%; animation: spin 0.6s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Config section */
+  .config-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Sidebar -->
+  <div class="sidebar">
+    <div class="logo">
+      <div class="logo-icon">🤗</div>
+      <div>
+        <div class="logo-text">Model Manager</div>
+        <div class="logo-sub">HuggingFace → E2E EOS</div>
+      </div>
+    </div>
+    <div class="nav-item active" onclick="showPage('search')"><span>🔍</span> Search Models</div>
+    <div class="nav-item" onclick="showPage('local')"><span>💾</span> Local Models</div>
+    <div class="nav-item" onclick="showPage('bucket')"><span>☁️</span> E2E Bucket</div>
+    <div class="nav-item" onclick="showPage('settings')"><span>⚙️</span> Settings</div>
+  </div>
+
+  <!-- Main Content -->
+  <div class="main">
+
+    <!-- Search Page -->
+    <div id="page-search" class="page active">
+      <div class="page-title">Search HuggingFace</div>
+      <div class="page-sub">Find models to download and upload to your E2E cloud storage.</div>
+
+      <div class="card">
+        <div class="input-row">
+          <input id="search-q" type="text" placeholder="Search models... (e.g. nvidia/NV-Embed, Qwen, llama)" onkeydown="if(event.key==='Enter') doSearch()">
+          <button class="btn btn-primary" onclick="doSearch()" id="search-btn">🔍 Search</button>
+        </div>
+      </div>
+
+      <div id="search-results" class="model-grid"></div>
+
+      <!-- Model Detail Panel -->
+      <div id="model-detail" class="card" style="display:none;">
+        <div class="flex items-center mb-3">
+          <div>
+            <div id="detail-name" class="page-title" style="font-size:18px;"></div>
+            <div id="detail-meta" style="color:var(--muted);font-size:13px;margin-top:4px;"></div>
+          </div>
+          <div class="ml-auto flex gap-2">
+            <button class="btn btn-secondary" onclick="document.getElementById('model-detail').style.display='none'">✕ Close</button>
+            <button class="btn btn-primary" onclick="startDownload()">⬇️ Download & Upload</button>
+          </div>
+        </div>
+        <div id="detail-files" class="logs" style="max-height:150px;"></div>
+      </div>
+    </div>
+
+    <!-- Local Models Page -->
+    <div id="page-local" class="page">
+      <div class="flex items-center mb-3">
+        <div>
+          <div class="page-title">Local Downloads</div>
+          <div class="page-sub" style="margin-bottom:0">Models stored on this machine.</div>
+        </div>
+        <button class="btn btn-secondary ml-auto" onclick="loadLocalModels()">🔄 Refresh</button>
+      </div>
+      <div class="card">
+        <table>
+          <thead><tr><th>Model ID</th><th>Files</th><th>Size</th><th>Actions</th></tr></thead>
+          <tbody id="local-models-body">
+            <tr><td colspan="4" style="color:var(--muted);text-align:center;padding:30px;">Loading...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Bucket Page -->
+    <div id="page-bucket" class="page">
+      <div class="page-title">E2E Bucket Contents</div>
+      <div class="page-sub">Files currently in your E2E Object Store.</div>
+      <div class="card">
+        <button class="btn btn-primary" onclick="loadBucket()" style="margin-bottom:16px;">☁️ Load Bucket Objects</button>
+        <table>
+          <thead><tr><th>Key / Path</th><th>Size (MB)</th><th>Last Modified</th></tr></thead>
+          <tbody id="bucket-body">
+            <tr><td colspan="3" style="color:var(--muted);text-align:center;padding:30px;">Click "Load Bucket Objects" to view files.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Settings Page -->
+    <div id="page-settings" class="page">
+      <div class="page-title">Settings</div>
+      <div class="page-sub">Configure your E2E credentials and HuggingFace token.</div>
+      <div class="card">
+        <div class="card-title">HuggingFace</div>
+        <input id="s-hf-token" type="password" placeholder="HuggingFace Token (optional, for private models)" style="margin-bottom:10px;">
+      </div>
+      <div class="card">
+        <div class="card-title">E2E Object Store</div>
+        <div class="config-grid">
+          <input id="s-access-key" type="text" placeholder="Access Key">
+          <input id="s-secret-key" type="password" placeholder="Secret Key">
+          <input id="s-bucket" type="text" placeholder="Bucket Name">
+          <input id="s-endpoint" type="text" placeholder="Endpoint URL" value="https://objectstore.e2enetworks.net">
+        </div>
+      </div>
+      <button class="btn btn-primary" onclick="saveSettings()">💾 Save Settings</button>
+      <span id="settings-saved" style="color:var(--green);margin-left:12px;font-size:14px;display:none;">✓ Saved!</span>
+    </div>
+
+    <!-- Job Monitor (always visible at bottom) -->
+    <div id="job-monitor" class="card" style="display:none;margin-top:24px;">
+      <div class="flex items-center mb-3">
+        <div class="card-title" style="margin-bottom:0;">⚡ Active Job</div>
+        <div id="job-status-badge" class="status-badge status-running ml-auto">Running</div>
+      </div>
+      <div id="job-message" style="font-size:14px;margin-bottom:8px;"></div>
+      <div class="progress-bar"><div class="progress-fill" id="job-progress" style="width:0%"></div></div>
+      <div id="job-logs" class="logs"></div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+// ── State ──────────────────────────────────────────────────────────────────────
+let selectedModel = null;
+let activeJobId = null;
+let jobPollInterval = null;
+
+// ── Settings ───────────────────────────────────────────────────────────────────
+function getSettings() {
+  return {
+    hfToken: localStorage.getItem('hf_token') || '',
+    accessKey: localStorage.getItem('e2e_access_key') || '',
+    secretKey: localStorage.getItem('e2e_secret_key') || '',
+    bucket: localStorage.getItem('e2e_bucket') || '',
+    endpoint: localStorage.getItem('e2e_endpoint') || 'https://objectstore.e2enetworks.net',
+  };
+}
+function saveSettings() {
+  localStorage.setItem('hf_token', document.getElementById('s-hf-token').value);
+  localStorage.setItem('e2e_access_key', document.getElementById('s-access-key').value);
+  localStorage.setItem('e2e_secret_key', document.getElementById('s-secret-key').value);
+  localStorage.setItem('e2e_bucket', document.getElementById('s-bucket').value);
+  localStorage.setItem('e2e_endpoint', document.getElementById('s-endpoint').value);
+  const saved = document.getElementById('settings-saved');
+  saved.style.display = 'inline';
+  setTimeout(() => saved.style.display = 'none', 2000);
+}
+function loadSettings() {
+  const s = getSettings();
+  document.getElementById('s-hf-token').value = s.hfToken;
+  document.getElementById('s-access-key').value = s.accessKey;
+  document.getElementById('s-secret-key').value = s.secretKey;
+  document.getElementById('s-bucket').value = s.bucket;
+  document.getElementById('s-endpoint').value = s.endpoint;
+}
+
+// ── Navigation ─────────────────────────────────────────────────────────────────
+function showPage(page) {
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+  document.getElementById(`page-${page}`).classList.add('active');
+  event.currentTarget.classList.add('active');
+  if (page === 'local') loadLocalModels();
+  if (page === 'settings') loadSettings();
+}
+
+// ── Search ─────────────────────────────────────────────────────────────────────
+async function doSearch() {
+  const q = document.getElementById('search-q').value.trim();
+  const btn = document.getElementById('search-btn');
+  btn.innerHTML = '<span class="spinner"></span> Searching...';
+  btn.disabled = true;
+
+  try {
+    const s = getSettings();
+    const params = new URLSearchParams();
+    if (q) params.append('q', q);
+    if (s.hfToken) params.append('token', s.hfToken);
+    const res = await fetch(`/api/search?${params}`);
+    const data = await res.json();
+    renderSearchResults(data.models || []);
+  } catch (e) {
+    document.getElementById('search-results').innerHTML = `<div style="color:var(--red);padding:20px;">Error: ${e.message}</div>`;
+  } finally {
+    btn.innerHTML = '🔍 Search';
+    btn.disabled = false;
+  }
+}
+
+function renderSearchResults(models) {
+  const el = document.getElementById('search-results');
+  if (!models.length) { el.innerHTML = '<div style="color:var(--muted);padding:20px;">No models found.</div>'; return; }
+  el.innerHTML = models.map(m => `
+    <div class="model-card" onclick="selectModel('${m.id}')" id="mc-${m.id.replace(/\//g,'__')}">
+      <div class="model-name">
+        ${m.private ? '🔒 ' : ''}${m.gated ? '🛡️ ' : ''}${m.id}
+      </div>
+      <div class="model-meta">
+        <span>⬇️ ${(m.downloads/1000).toFixed(0)}k</span>
+        <span>❤️ ${m.likes}</span>
+      </div>
+      <div class="model-tags">${(m.tags||[]).map(t=>`<span class="tag">${t}</span>`).join('')}</div>
+    </div>
+  `).join('');
+}
+
+async function selectModel(id) {
+  document.querySelectorAll('.model-card').forEach(c => c.classList.remove('selected'));
+  const safeId = id.replace(/\//g,'__');
+  document.getElementById(`mc-${safeId}`)?.classList.add('selected');
+  selectedModel = id;
+  document.getElementById('model-detail').style.display = 'none';
+
+  const s = getSettings();
+  const params = new URLSearchParams({ model_id: id });
+  if (s.hfToken) params.append('token', s.hfToken);
+  const res = await fetch(`/api/model-info?${params}`);
+  const info = await res.json();
+
+  document.getElementById('detail-name').textContent = id;
+  document.getElementById('detail-meta').textContent =
+    `${info.files} files  •  ${info.total_size_gb != null ? info.total_size_gb + ' GB' : 'Size unknown'}`;
+  document.getElementById('detail-files').textContent =
+    (info.siblings||[]).map(f => `${f.name}  (${f.size ? (f.size/1e6).toFixed(1)+' MB' : '?'})`).join('\n');
+  document.getElementById('model-detail').style.display = 'block';
+}
+
+// ── Download ───────────────────────────────────────────────────────────────────
+async function startDownload() {
+  if (!selectedModel) return;
+  const s = getSettings();
+  const e2eReady = s.accessKey && s.secretKey && s.bucket;
+
+  const body = {
+    model_id: selectedModel,
+    hf_token: s.hfToken || null,
+    e2e_config: e2eReady ? {
+      access_key: s.accessKey, secret_key: s.secretKey,
+      bucket_name: s.bucket, endpoint_url: s.endpoint,
+    } : null,
+  };
+
+  const res = await fetch('/api/download', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
+  const data = await res.json();
+  startJobMonitor(data.job_id);
+}
+
+// ── Upload from local ──────────────────────────────────────────────────────────
+async function uploadLocal(modelId) {
+  const s = getSettings();
+  if (!s.accessKey || !s.bucket) { alert('Please configure E2E credentials in Settings first.'); return; }
+  const body = {
+    local_model_id: modelId,
+    e2e_config: { access_key: s.accessKey, secret_key: s.secretKey, bucket_name: s.bucket, endpoint_url: s.endpoint },
+    prefix: modelId,
+  };
+  const res = await fetch('/api/upload', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
+  const data = await res.json();
+  startJobMonitor(data.job_id);
+}
+
+async function deleteLocal(folder) {
+  if (!confirm(`Delete ${folder}?`)) return;
+  await fetch(`/api/local-models/${folder}`, { method: 'DELETE' });
+  loadLocalModels();
+}
+
+// ── Job Monitor ────────────────────────────────────────────────────────────────
+function startJobMonitor(jobId) {
+  activeJobId = jobId;
+  document.getElementById('job-monitor').style.display = 'block';
+  if (jobPollInterval) clearInterval(jobPollInterval);
+  jobPollInterval = setInterval(pollJob, 1500);
+}
+
+async function pollJob() {
+  if (!activeJobId) return;
+  const res = await fetch(`/api/job/${activeJobId}`);
+  const job = await res.json();
+
+  document.getElementById('job-message').textContent = job.message || '';
+  document.getElementById('job-progress').style.width = (job.progress || 0) + '%';
+
+  const badge = document.getElementById('job-status-badge');
+  badge.className = 'status-badge ml-auto status-' + (job.status || 'running');
+  badge.textContent = job.status === 'done' ? '✓ Done' : job.status === 'error' ? '✕ Error' : '⚡ Running';
+
+  const logs = job.logs || [];
+  document.getElementById('job-logs').textContent = logs.join('\n');
+  document.getElementById('job-logs').scrollTop = 9999;
+
+  if (job.status === 'done' || job.status === 'error') {
+    clearInterval(jobPollInterval);
+    if (job.status === 'done') loadLocalModels();
+  }
+}
+
+// ── Local Models ───────────────────────────────────────────────────────────────
+async function loadLocalModels() {
+  const res = await fetch('/api/local-models');
+  const data = await res.json();
+  const tbody = document.getElementById('local-models-body');
+  if (!data.models.length) {
+    tbody.innerHTML = '<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:30px;">No models downloaded yet.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = data.models.map(m => `
+    <tr>
+      <td style="font-weight:600;">${m.model_id}</td>
+      <td>${m.files} files</td>
+      <td>${m.size_gb} GB</td>
+      <td>
+        <button class="btn btn-secondary btn-sm" onclick="uploadLocal('${m.model_id}')">☁️ Upload to E2E</button>
+        <button class="btn btn-danger btn-sm" onclick="deleteLocal('${m.folder}')" style="margin-left:6px;">🗑️ Delete</button>
+      </td>
+    </tr>
+  `).join('');
+}
+
+// ── Bucket ─────────────────────────────────────────────────────────────────────
+async function loadBucket() {
+  const s = getSettings();
+  if (!s.accessKey || !s.bucket) { alert('Configure E2E credentials in Settings first.'); return; }
+  const params = new URLSearchParams({ access_key: s.accessKey, secret_key: s.secretKey, bucket_name: s.bucket, endpoint_url: s.endpoint });
+  const res = await fetch(`/api/bucket-models?${params}`);
+  const data = await res.json();
+  const tbody = document.getElementById('bucket-body');
+  if (!data.objects?.length) { tbody.innerHTML = '<tr><td colspan="3" style="color:var(--muted);text-align:center;padding:20px;">Bucket is empty.</td></tr>'; return; }
+  tbody.innerHTML = data.objects.map(o => `
+    <tr><td style="font-family:monospace;font-size:12px;">${o.key}</td><td>${o.size_mb} MB</td><td style="color:var(--muted);font-size:12px;">${o.last_modified.substring(0,19)}</td></tr>
+  `).join('');
+}
+
+// Init
+loadSettings();
+doSearch();
+</script>
+</body>
+</html>

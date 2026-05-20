@@ -1,0 +1,3 @@
+Query Embeddings Count: 1
+Passage Embeddings Count: 2
+Scores: [[64.26907348632812, 28.6709041595459]]

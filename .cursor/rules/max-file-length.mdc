@@ -1,0 +1,31 @@
+---
+description: Source files must stay under 700 lines; split into new files when needed.
+alwaysApply: true
+---
+
+# Maximum file length (700 lines)
+
+## Requirement
+
+- **No new or edited source file** may exceed **700 lines** (count non-blank lines if the editor reports “lines”; use total physical lines as the cap).
+- If a change would push a file over 700 lines, **stop appending to that file** and **extract** logic into one or more new modules instead.
+
+## Splitting guidance
+
+- **Name and place** new files to match the project layout (e.g. `core/`, `api/routes/`, `ui/src/`, `mcp_server/`, `ingestor/`).
+- Prefer **one clear responsibility per file** (helpers, types, sub-routes, hooks, etc.).
+- Re-export from a small barrel (`index.ts`) only if the project already uses that pattern.
+- **Imports**: update callers so behavior stays identical; avoid duplicate definitions.
+
+## Scope (what counts as “code”)
+
+Applies to hand-written source: e.g. `**/*.py`, `**/*.{ts,tsx,js,jsx}`, and similar program text. **Do not** split generated vendor output, lockfiles, or minified bundles.
+
+## Existing codebase
+
+- **Do not** refactor files that are already over 700 lines **only** to satisfy this rule.
+- When **touching** an oversized legacy file, prefer **new** code in a sibling/helper file so the edited file does not grow further, unless the user explicitly asks for a split.
+
+## Check before finishing
+
+Before ending a task, if you added or grew files, confirm no touched **source** file exceeds **700 lines**.

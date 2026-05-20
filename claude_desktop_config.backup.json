@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "rfp-knowledge-base": {
+      "command": "D:\\Workspace\\RFP-master\\.venv\\Scripts\\python.exe",
+      "args": ["D:\\Workspace\\RFP-master\\mcp_server\\server.py"]
+    }
+  }
+}
+

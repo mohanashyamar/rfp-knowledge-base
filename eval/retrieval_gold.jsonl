@@ -1,0 +1,2 @@
+{"query": "What security certifications do you have?", "expected_sheet": "D. Security, Risk, Compliance", "expected_substrings": ["ISO 27001", "CMMI"], "notes": "Sheet D industry security certificates row"}
+{"query": "security and compliance certifications", "expected_sheet": "D. Security, Risk, Compliance", "expected_substrings": ["certificate", "ISO"], "notes": "Shorter variant of certification query"}

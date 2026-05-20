@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell([System.Environment]::GetFolderPath\\(\"LocalApplicationData\"\\))",
+      "PowerShell(cmd /c \"dir C:\\\\Users\\\\MohanashyamArumugam\\\\AppData\\\\Local /b\")",
+      "PowerShell(cmd /c \"dir C:\\\\Users\\\\MohanashyamArumugam\\\\AppData\\\\Local\\\\Claude /b /s\")",
+      "PowerShell(cmd /c \"dir C:\\\\Users\\\\MohanashyamArumugam\\\\AppData\\\\Roaming /b\")",
+      "PowerShell(cmd /c \"dir C:\\\\Users\\\\MohanashyamArumugam\\\\AppData\\\\Roaming\\\\Code\\\\User /b\")",
+      "PowerShell(cmd /c \"D:\\\\Workspace\\\\RFP-master\\\\.venv\\\\Scripts\\\\python.exe D:\\\\Workspace\\\\RFP-master\\\\mcp_server\\\\server.py\" 2>&1)",
+      "PowerShell(cmd /c \"dir C:\\\\Users\\\\MohanashyamArumugam\\\\.cache\\\\huggingface\\\\hub /b\" 2>&1)",
+      "PowerShell(& \"d:\\\\Workspace\\\\RFP-master\\\\.venv\\\\Scripts\\\\python.exe\" -c \"import mcp; print\\('mcp ok'\\)\" 2>&1)",
+      "PowerShell(Get-ChildItem \"$env:APPDATA\\\\Claude\" -ErrorAction SilentlyContinue; Get-ChildItem \"$env:LOCALAPPDATA\\\\Claude\" -ErrorAction SilentlyContinue)",
+      "PowerShell(& \"d:\\\\Workspace\\\\RFP-master\\\\.venv\\\\Scripts\\\\pip.exe\" show mcp 2>&1)",
+      "PowerShell(& \"d:\\\\Workspace\\\\RFP-master\\\\.venv\\\\Scripts\\\\python.exe\" \"d:\\\\Workspace\\\\RFP-master\\\\mcp_server\\\\test_mcp_proto.py\" 2>&1)",
+      "PowerShell(& \"d:\\\\Workspace\\\\RFP-master\\\\.venv\\\\Scripts\\\\python.exe\" \"d:\\\\Workspace\\\\RFP-master\\\\mcp_server\\\\test_mcp_proto.py\")",
+      "PowerShell(New-Item -ItemType Directory -Force -Path \"d:\\\\Workspace\\\\RFP-master\\\\ui\\\\src\\\\components\")",
+      "PowerShell($path1 = \"d:\\\\Workspace\\\\RFP-master\\\\mcp_server\\\\server.py\"; $path2 = \"d:\\\\Workspace\\\\Dev\\\\RFP-master\\\\mcp_server\\\\server.py\"; \\(Get-FileHash $path1\\).Hash -eq \\(Get-FileHash $path2\\).Hash)",
+      "PowerShell(\\(Get-Content \"d:\\\\Workspace\\\\RFP-master\\\\.mcp.json\"\\) -join [Environment]::NewLine)",
+      "PowerShell(\\(Get-Content \"d:\\\\Workspace\\\\Dev\\\\RFP-master\\\\.mcp.json\"\\) -join [Environment]::NewLine)",
+      "PowerShell(Get-ChildItem \"d:\\\\Workspace\\\\RFP-master\" -Depth 1 -Force | Where-Object { $_.Name -match \"mcp|MCP\" })",
+      "PowerShell(Get-ChildItem \"d:\\\\Workspace\\\\Dev\\\\RFP-master\" -Depth 1 -Force | Where-Object { $_.Name -match \"mcp|MCP\" })",
+      "mcp__rfp-knowledge-base__get_knowledge_base_status"
+    ]
+  }
+}
