@@ -36,6 +36,8 @@ scratch/
 tmp_inspect_quant.py
 server_test_out.txt
 server_test_err.txt
+parsed_output.txt
+response_output.txt
 
 # Node / UI build
 ui/node_modules/
