@@ -1,0 +1,46 @@
+---
+description: SonarQube/SonarLint quality standards for Python and React UI — apply while writing code.
+alwaysApply: true
+---
+
+# Sonar quality (SonarCloud + SonarLint)
+
+Project: `mohanashyamar_rfp-knowledge-base` on SonarCloud. CI runs on push/PR to `main` (`.github/workflows/sonarcloud.yml`).
+
+## While writing code
+
+1. **Watch SonarLint** in the editor Problems panel (connected mode to SonarCloud). Fix new issues before finishing the task.
+2. **Do not** disable Sonar rules in `sonarlint.json` or `.vscode/settings.json` unless the team agrees and documents why.
+3. After pushing to `main`, wait for SonarCloud analysis and re-sync connected mode so IDE matches the server.
+
+## React / JSX (`ui/src/**/*.jsx`)
+
+- **PropTypes (S6774):** Every component that accepts props must declare `Component.propTypes` (import `prop-types`). Include nested shapes when destructuring grouped props (e.g. `geminiState`).
+- **Accessibility (S6819):** Use `<button type="button">`, `<label htmlFor="...">`, or associated controls — not `div` with `role="button"`.
+- **JSX structure:** Keep normal formatting (no blank line between every line); broken formatting causes false S6747/S6766 reports.
+- **Imports (S1128):** Remove unused imports immediately.
+- **Control flow (S1126):** Prefer a single `return` when Sonar flags redundant if/else (e.g. `return !loading` instead of if/return false/return true).
+- **Labels:** Wrap checkbox helper text in `<span>` after `<input type="checkbox">` (S6772 spacing).
+- **useState (S6754):** Destructure as `[value, setValue]` with matching names (e.g. `setRestartRequired`, not `setNeedRestart`).
+
+Shared field helpers live in `ui/src/pages/settings/settings-ui.jsx` (`fieldKey` + `settings-field-id.js` for stable `id`/`htmlFor`).
+
+## Python (`**/*.py` in `core/`, `api/`, `ingestor/`, etc.)
+
+- Remove dead assignments and duplicate branches.
+- Prefer small, focused modules; see **max-file-length** rule (700 lines cap).
+- Document intentional HTTP status codes on API routes where Sonar expects it.
+- Run `python -m unittest discover -s tests` before considering work done.
+
+## Before finishing a change
+
+- No new SonarLint issues on touched files (unless explicitly out of scope).
+- `npm run build` in `ui/` when UI changed.
+- Unit tests pass when Python changed.
+- Touched source files stay under 700 lines; extract helpers instead of growing monoliths.
+
+## Reference configs
+
+- Server: `sonar-project.properties` — `sonar.python.version=3.14` (matches CI and `.python-version`).
+- IDE: `sonarlint.analyzerProperties.sonar.python.version=3.14` in `.vscode/settings.json` and `sonarlint.json` (standalone analysis; connected mode also uses server settings).
+- SonarLint connected to `mohanashyamar_rfp-knowledge-base`.

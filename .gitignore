@@ -15,6 +15,7 @@ pip-delete-this-directory.txt
 # Environment / Secrets
 .env
 .claude_desktop_path
+.mcp.json
 
 # Databases and large files (keep models/README.md + .gitkeep in git)
 models/*

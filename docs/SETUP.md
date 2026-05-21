@@ -13,7 +13,7 @@ python app.py setup
 This will:
 
 1. Create `.venv` and install Python dependencies
-2. Update Claude Desktop MCP paths and `.mcp.json` for **this folder**
+2. Update Claude Desktop MCP paths for **this folder** (Cursor uses `~/.cursor/mcp.json`, not a project `.mcp.json`)
 3. Download embedding + reranker models into `models/` (~1.5 GB, needs internet once)
 4. Create `.env` from `.env.example`
 5. Install UI dependencies (`npm install` in `ui/`)
@@ -60,6 +60,6 @@ Quotes around the path are optional.
 | File | Purpose |
 |------|---------|
 | Claude Desktop `claude_desktop_config.json` | Claude app MCP server |
-| Project `.mcp.json` | Cursor / workspace MCP config |
+| Cursor `~/.cursor/mcp.json` | Cursor IDE MCP servers (edit manually when the project moves) |
 
-Both receive the same `rfp-knowledge-base` entry with current `python.exe`, `mcp_server/server.py`, and project `cwd`.
+`python app.py claude-config` updates Claude Desktop only. Add or update `rfp-knowledge-base` in your user Cursor config with current `python.exe`, `mcp_server/server.py`, and project `cwd`.

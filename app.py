@@ -381,7 +381,7 @@ def claude_config(
         help="Do not ask for a path when auto-discovery fails.",
     ),
 ) -> None:
-    """Update Claude Desktop + .mcp.json MCP paths for this project folder (run after clone or move)."""
+    """Update Claude Desktop MCP paths for this project folder (run after clone or move)."""
     _banner()
     console.rule("[bold]Claude Desktop config[/bold]")
     updated = _sync_claude_desktop(

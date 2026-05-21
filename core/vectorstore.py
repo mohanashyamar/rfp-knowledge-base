@@ -412,10 +412,20 @@ class VectorStoreManager:
         if count <= 0:
             return True
         probe_row = self._collection.get(limit=1, include=["embeddings"])
-        stored_embeddings = probe_row.get("embeddings") or []
-        if len(stored_embeddings) == 0 or len(stored_embeddings[0]) == 0:
+        stored_embeddings = probe_row.get("embeddings")
+        if stored_embeddings is None:
             return True
-        stored_dimension = len(stored_embeddings[0])
+        if len(stored_embeddings) == 0:
+            return True
+        first_embedding = stored_embeddings[0]
+        if hasattr(first_embedding, "shape"):
+            if first_embedding.size == 0:
+                return True
+            stored_dimension = int(first_embedding.shape[-1])
+        elif len(first_embedding) == 0:
+            return True
+        else:
+            stored_dimension = len(first_embedding)
         active_dimension = self._embed_fn_query.get_embedding_dimension()
         if stored_dimension == active_dimension:
             return True
@@ -500,9 +510,9 @@ class VectorStoreManager:
             _mark_kb_revision_synced()
             return True
         except (OSError, RuntimeError, ValueError, ImportError) as e:
+            log.error(f"[vectorstore] Unexpected load error: {e}")
             if is_hf_offline():
                 log.error(f"[vectorstore] {offline_load_error_hint(selected_model)}")
-            log.error(f"[vectorstore] Unexpected load error: {e}")
             return False
 
     def status(self) -> KBStatus:

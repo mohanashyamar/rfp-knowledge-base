@@ -1,0 +1,15 @@
+{
+  "files.associations": {
+    "ui/dist/**/*.css": "plaintext",
+    "ui/dist/**/*.js": "plaintext"
+  },
+  "sonarlint.analysisExcludesStandalone": "**/node_modules/**,**/ui/dist/**,**/.venv/**,**/venv/**,**/vector_db/**,**/models/**,**/knowledge_base/**,**/logs/**,**/scripts/**,**/__pycache__/**,**/*.pyc,**/ui/package-lock.json",
+  "sonarlint.analyzerProperties": {
+    "sonar.python.version": "3.14"
+  },
+  "sonarlint.focusOnNewCode": false,
+  "sonarlint.connectedMode.project": {
+    "connectionId": "mohanashyamar",
+    "projectKey": "mohanashyamar_rfp-knowledge-base"
+  }
+}

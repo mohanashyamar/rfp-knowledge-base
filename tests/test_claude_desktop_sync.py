@@ -17,8 +17,8 @@ from core.claude_desktop_sync import (
     load_claude_config,
     normalize_user_path,
     resolve_config_file_path,
+    remove_project_mcp_json,
     sync_claude_desktop_config,
-    sync_project_mcp_json,
 )
 
 
@@ -145,23 +145,14 @@ class TestIsMcpEntryStale(unittest.TestCase):
             self.assertFalse(is_mcp_entry_stale(expected, expected))
 
 
-class TestSyncProjectMcpJson(unittest.TestCase):
-    def test_writes_expected_paths(self) -> None:
+class TestRemoveProjectMcpJson(unittest.TestCase):
+    def test_removes_workspace_mcp_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            py = root / ".venv" / "Scripts" / "python.exe"
-            py.parent.mkdir(parents=True)
-            py.write_text("", encoding="utf-8")
-            script = root / "mcp_server" / "server.py"
-            script.parent.mkdir(parents=True)
-            script.write_text("# mcp", encoding="utf-8")
-            out = sync_project_mcp_json(root, str(py))
-            self.assertEqual(out.name, PROJECT_MCP_JSON)
-            data = json.loads(out.read_text(encoding="utf-8"))
-            entry = data["mcpServers"][MCP_SERVER_NAME]
-            self.assertEqual(entry["command"], str(py.resolve()))
-            self.assertEqual(entry["args"], [str(script.resolve())])
-            self.assertEqual(entry["cwd"], str(root.resolve()))
+            mcp_path = root / PROJECT_MCP_JSON
+            mcp_path.write_text("{}", encoding="utf-8")
+            remove_project_mcp_json(root)
+            self.assertFalse(mcp_path.is_file())
 
 
 class TestBuildMcpServerEntry(unittest.TestCase):

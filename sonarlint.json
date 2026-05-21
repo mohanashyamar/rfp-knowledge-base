@@ -1,13 +1,9 @@
 {
-  "sonarlint.rules": {
-    "javascript:S6774": {
-      "level": "off"
-    },
-    "javascript:S6747": {
-      "level": "off"
-    },
-    "javascript:S6766": {
-      "level": "off"
-    }
+  "sonarlint.analyzerProperties": {
+    "sonar.python.version": "3.14"
+  },
+  "sonarlint.connectedMode.project": {
+    "connectionId": "mohanashyamar",
+    "projectKey": "mohanashyamar_rfp-knowledge-base"
   }
 }

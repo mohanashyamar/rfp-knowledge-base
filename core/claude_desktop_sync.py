@@ -214,18 +214,11 @@ def _report_stale_paths(
     console.print(f"[dim]  New cwd      : {expected_entry['cwd']}[/dim]")
 
 
-def sync_project_mcp_json(
-    project_root: Path,
-    python_executable: str,
-    *,
-    server_name: str = MCP_SERVER_NAME,
-) -> Path:
-    """Write .mcp.json in the project root (Cursor / workspace MCP config)."""
+def remove_project_mcp_json(project_root: Path) -> None:
+    """Remove workspace .mcp.json; Cursor MCP belongs in the user ~/.cursor/mcp.json."""
     mcp_path = project_root.resolve() / PROJECT_MCP_JSON
-    entry = build_mcp_server_entry(project_root, python_executable)
-    payload: dict[str, Any] = {"mcpServers": {server_name: entry}}
-    mcp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    return mcp_path
+    if mcp_path.is_file():
+        mcp_path.unlink()
 
 
 def load_claude_config(config_path: Path) -> dict[str, Any]:
@@ -278,12 +271,10 @@ def sync_claude_desktop_config(
     data["mcpServers"][server_name] = entry
     save_claude_config(config_path, data)
     save_config_hint(project_root, config_path)
-    mcp_json_path = sync_project_mcp_json(
-        project_root, python_executable, server_name=server_name,
-    )
+    remove_project_mcp_json(project_root)
     return {
         "config_path": str(config_path),
-        "mcp_json_path": str(mcp_json_path),
+        "cursor_mcp_hint": "Use Cursor user config (~/.cursor/mcp.json) for rfp-knowledge-base",
         "server_name": server_name,
         "command": entry["command"],
         "server_script": entry["args"][0],
@@ -372,7 +363,7 @@ def ensure_claude_desktop_config(
     if console is not None:
         console.print("[green]OK[/green] MCP paths updated for this project folder")
         console.print(f"[dim]  Claude config : {summary['config_path']}[/dim]")
-        console.print(f"[dim]  Project MCP   : {summary['mcp_json_path']}[/dim]")
+        console.print(f"[dim]  Cursor MCP    : {summary['cursor_mcp_hint']}[/dim]")
         console.print(f"[dim]  Server        : {summary['server_name']}[/dim]")
         console.print(f"[dim]  Python        : {summary['command']}[/dim]")
         console.print(f"[dim]  Script        : {summary['server_script']}[/dim]")
