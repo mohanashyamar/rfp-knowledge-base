@@ -13,7 +13,6 @@ Usage:
 """
 
 import sys
-import hashlib
 import pickle
 from pathlib import Path
 from datetime import datetime, timezone
@@ -26,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from parse_files import parse_file
 from core import config
+from core.content_fingerprint import content_fingerprint
 from core.vectorstore import Qwen3EmbeddingFunction, _tokenize_for_bm25, bump_kb_revision_marker
 from rank_bm25 import BM25Okapi
 
@@ -76,7 +76,7 @@ def main():
     all_metas = []
     all_ids = []
     ingested_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    doc_hash = hashlib.md5(filepath.read_bytes()).hexdigest()[:12]
+    doc_hash = content_fingerprint(filepath.read_bytes())
 
     for raw_text, section_meta in parse_file(str(filepath)):
         if not raw_text or not raw_text.strip():

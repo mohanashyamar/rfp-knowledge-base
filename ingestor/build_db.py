@@ -18,7 +18,6 @@ Behaviour
 
 import os
 import sys
-import hashlib
 import pickle
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
@@ -37,6 +36,7 @@ from langchain_text_splitters import (
 )
 
 from core import config
+from core.content_fingerprint import content_fingerprint
 from core.inference.hf_offline import configure_hf_offline, hf_model_kwargs
 from core.logger import log
 
@@ -55,7 +55,7 @@ HEADERS_TO_SPLIT_ON = [
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
 def _file_hash(filepath: Path) -> str:
-    return hashlib.md5(filepath.read_bytes()).hexdigest()[:12]
+    return content_fingerprint(filepath.read_bytes())
 
 
 def _build_heading(chunk_meta: dict) -> str:

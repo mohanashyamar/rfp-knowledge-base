@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import os
 import sys
-import hashlib
 import shutil
 import subprocess
 import threading
@@ -33,6 +32,7 @@ from typing import Annotated, Optional, List
 import chromadb
 from fastapi import APIRouter, HTTPException, UploadFile, File
 from pydantic import BaseModel
+from core.content_fingerprint import content_fingerprint
 from core.logger import log
 
 router = APIRouter(prefix="/api/ingest", tags=["ingest"])
@@ -205,7 +205,7 @@ def _pending_file_rows(indexed_hashes: set[str]) -> list[dict]:
             continue
         if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
             continue
-        doc_hash = hashlib.md5(path.read_bytes()).hexdigest()[:12]
+        doc_hash = content_fingerprint(path.read_bytes())
         if doc_hash in indexed_hashes:
             path.unlink(missing_ok=True)
             continue
