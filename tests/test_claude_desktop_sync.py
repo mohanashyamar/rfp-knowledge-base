@@ -10,12 +10,15 @@ from pathlib import Path
 from core.claude_desktop_sync import (
     CLAUDE_CONFIG_FILENAME,
     MCP_SERVER_NAME,
+    PROJECT_MCP_JSON,
     _windows_store_claude_config_paths,
     build_mcp_server_entry,
+    is_mcp_entry_stale,
     load_claude_config,
     normalize_user_path,
     resolve_config_file_path,
     sync_claude_desktop_config,
+    sync_project_mcp_json,
 )
 
 
@@ -114,6 +117,51 @@ class TestWindowsStoreDiscovery(unittest.TestCase):
                     os.environ["LOCALAPPDATA"] = old
             self.assertEqual(len(found), 1)
             self.assertEqual(found[0], cfg)
+
+
+class TestIsMcpEntryStale(unittest.TestCase):
+    def test_stale_when_cwd_differs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            py = root / ".venv" / "Scripts" / "python.exe"
+            py.parent.mkdir(parents=True)
+            py.touch()
+            (root / "mcp_server").mkdir()
+            (root / "mcp_server" / "server.py").touch()
+            expected = build_mcp_server_entry(root, str(py))
+            old = dict(expected)
+            old["cwd"] = "D:\\OtherDrive\\old-project"
+            self.assertTrue(is_mcp_entry_stale(old, expected))
+
+    def test_not_stale_when_matching(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            py = root / ".venv" / "Scripts" / "python.exe"
+            py.parent.mkdir(parents=True)
+            py.touch()
+            (root / "mcp_server").mkdir()
+            (root / "mcp_server" / "server.py").touch()
+            expected = build_mcp_server_entry(root, str(py))
+            self.assertFalse(is_mcp_entry_stale(expected, expected))
+
+
+class TestSyncProjectMcpJson(unittest.TestCase):
+    def test_writes_expected_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            py = root / ".venv" / "Scripts" / "python.exe"
+            py.parent.mkdir(parents=True)
+            py.write_text("", encoding="utf-8")
+            script = root / "mcp_server" / "server.py"
+            script.parent.mkdir(parents=True)
+            script.write_text("# mcp", encoding="utf-8")
+            out = sync_project_mcp_json(root, str(py))
+            self.assertEqual(out.name, PROJECT_MCP_JSON)
+            data = json.loads(out.read_text(encoding="utf-8"))
+            entry = data["mcpServers"][MCP_SERVER_NAME]
+            self.assertEqual(entry["command"], str(py.resolve()))
+            self.assertEqual(entry["args"], [str(script.resolve())])
+            self.assertEqual(entry["cwd"], str(root.resolve()))
 
 
 class TestBuildMcpServerEntry(unittest.TestCase):

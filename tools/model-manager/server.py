@@ -49,6 +49,7 @@ class E2EConfig(BaseModel):
     secret_key: str
     bucket_name: str
     endpoint_url: str = "https://objectstore.e2enetworks.net"
+    bucket_owner: Optional[str] = None  # ExpectedBucketOwner for S3 bucket verification
 
 class DownloadRequest(BaseModel):
     model_id: str          # e.g. "nvidia/NV-Embed-v1"
@@ -126,7 +127,7 @@ def _download_worker(job_id: str, model_id: str, hf_token: Optional[str],
             jobs[job_id].update({"status": "done", "progress": 100,
                                    "message": "Download complete!"})
 
-    except Exception as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         jobs[job_id].update({"status": "error", "message": str(exc)})
         log(f"ERROR: {exc}")
 
@@ -145,7 +146,7 @@ def _upload_worker(job_id: str, local_model_id: str, e2e_config: E2EConfig, pref
                    prefix=prefix, start_progress=0)
 
 
-def _upload_to_e2e(job_id: str, local_dir: str, model_id: str,
+def _upload_to_e2e(job_id: str, local_dir: str, _model_id: str,
                    cfg: E2EConfig, prefix: str = "", start_progress: int = 0):
     def log(msg):
         jobs[job_id]["logs"].append(msg)
@@ -167,14 +168,15 @@ def _upload_to_e2e(job_id: str, local_dir: str, model_id: str,
             rel = os.path.relpath(str(fp), local_dir)
             key = f"{prefix}/{rel}".lstrip("/") if prefix else rel
             log(f"  [{i+1}/{total}] {key}")
-            s3.upload_file(str(fp), cfg.bucket_name, key)
+            extra_args = {"ExpectedBucketOwner": cfg.bucket_owner} if cfg.bucket_owner else {}
+            s3.upload_file(str(fp), cfg.bucket_name, key, ExtraArgs=extra_args or None)
             jobs[job_id]["progress"] = start_progress + int((i + 1) / total * (100 - start_progress))
 
         jobs[job_id].update({"status": "done", "progress": 100,
                                "message": f"Successfully uploaded {total} file(s) to E2E!"})
         log("Upload complete!")
 
-    except Exception as exc:
+    except (ClientError, OSError, ValueError) as exc:
         jobs[job_id].update({"status": "error", "message": str(exc)})
         log(f"ERROR: {exc}")
 
@@ -186,7 +188,7 @@ async def root():
     return HTMLResponse(html)
 
 
-@app.get("/api/search")
+@app.get("/api/search", responses={502: {"description": "HuggingFace API error"}})
 async def search_models(q: str = "", token: Optional[str] = None):
     try:
         results = _hf_search(q, token)
@@ -202,11 +204,11 @@ async def search_models(q: str = "", token: Optional[str] = None):
             }
             for m in results
         ]}
-    except Exception as e:
+    except (requests.RequestException, ValueError, KeyError) as e:
         raise HTTPException(502, str(e))
 
 
-@app.get("/api/model-info")
+@app.get("/api/model-info", responses={502: {"description": "HuggingFace API error"}})
 async def model_info(model_id: str, token: Optional[str] = None):
     try:
         info = _hf_model_info(model_id, token)
@@ -219,7 +221,7 @@ async def model_info(model_id: str, token: Optional[str] = None):
             "total_size_gb": round(total_bytes / 1e9, 2) if total_bytes else None,
             "siblings": [{"name": s["rfilename"], "size": s.get("size")} for s in siblings[:30]],
         }
-    except Exception as e:
+    except (requests.RequestException, ValueError, KeyError) as e:
         raise HTTPException(502, str(e))
 
 
@@ -249,7 +251,7 @@ async def start_upload(req: UploadRequest):
     return {"job_id": job_id}
 
 
-@app.get("/api/job/{job_id}")
+@app.get("/api/job/{job_id}", responses={404: {"description": "Job not found"}})
 async def get_job(job_id: str):
     if job_id not in jobs:
         raise HTTPException(404, "Job not found")
@@ -274,7 +276,7 @@ async def list_local_models():
     return {"models": models}
 
 
-@app.delete("/api/local-models/{folder_name}")
+@app.delete("/api/local-models/{folder_name}", responses={404: {"description": "Model not found"}})
 async def delete_local_model(folder_name: str):
     path = DOWNLOADS_DIR / folder_name
     if not path.exists():
@@ -283,18 +285,24 @@ async def delete_local_model(folder_name: str):
     return {"message": f"Deleted {folder_name}"}
 
 
-@app.get("/api/bucket-models")
+@app.get("/api/bucket-models", responses={502: {"description": "S3 error"}})
 async def list_bucket_models(access_key: str, secret_key: str,
                               bucket_name: str,
-                              endpoint_url: str = "https://objectstore.e2enetworks.net"):
+                              endpoint_url: str = "https://objectstore.e2enetworks.net",
+                              bucket_owner: Optional[str] = None):
     try:
         s3 = boto3.client("s3", aws_access_key_id=access_key,
                           aws_secret_access_key=secret_key, endpoint_url=endpoint_url)
-        resp = s3.list_objects_v2(Bucket=bucket_name)
-        objects = resp.get("Contents", [])
+        paginator = s3.get_paginator("list_objects_v2")
+        paginate_kwargs: dict = {"Bucket": bucket_name}
+        if bucket_owner:
+            paginate_kwargs["ExpectedBucketOwner"] = bucket_owner
+        objects = []
+        for page in paginator.paginate(**paginate_kwargs):
+            objects.extend(page.get("Contents", []))
         return {"objects": [{"key": o["Key"], "size_mb": round(o["Size"]/1e6, 1),
                               "last_modified": str(o["LastModified"])} for o in objects[:100]]}
-    except Exception as e:
+    except (ClientError, OSError, ValueError) as e:
         raise HTTPException(502, str(e))
 
 
@@ -304,4 +312,4 @@ if __name__ == "__main__":
     print("  HuggingFace -> E2E Model Manager")
     print("  Open: http://localhost:7860")
     print("=" * 60)
-    uvicorn.run(app, host="0.0.0.0", port=7860)
+    uvicorn.run(app, host="127.0.0.1", port=7860)

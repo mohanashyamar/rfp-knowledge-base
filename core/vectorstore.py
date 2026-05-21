@@ -413,7 +413,7 @@ class VectorStoreManager:
                         return False
             try:
                 coll_meta = dict(self._collection.metadata or {})
-            except Exception:
+            except (chromadb.errors.NotFoundError, AttributeError, ValueError):
                 coll_meta = {}
             space = coll_meta.get("hnsw:space")
             has_space = space is not None and str(space).strip() != ""
@@ -442,7 +442,7 @@ class VectorStoreManager:
             try:
                 all_meta = self._collection.get(include=["metadatas"])
                 self._source_files = sorted({m.get("source", "Unknown") for m in all_meta["metadatas"]})
-            except Exception:
+            except (chromadb.errors.NotFoundError, ValueError, KeyError):
                 self._source_files = []
 
             self._models_loaded = True
@@ -451,7 +451,7 @@ class VectorStoreManager:
             log.info(f"[vectorstore] Ready in {elapsed:.1f}s — {chunk_count} chunks")
             _mark_kb_revision_synced()
             return True
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, ImportError) as e:
             if is_hf_offline():
                 log.error(f"[vectorstore] {offline_load_error_hint(selected_model)}")
             log.error(f"[vectorstore] Unexpected load error: {e}")
@@ -587,7 +587,7 @@ def peek_kb_disk_summary() -> KBStatus:
             db_path=str(config.active_vector_db_path()),
             message=hint,
         )
-    except Exception as err:
+    except (chromadb.errors.NotFoundError, ValueError, OSError) as err:
         return KBStatus(
             ready=False,
             chunk_count=0,
@@ -769,7 +769,7 @@ def search_with_diagnostics(
             log.error(f"[vectorstore] Engine execution error on query '{q}': {re}")
             variant_failures += 1
             continue
-        except Exception as e:
+        except (chromadb.errors.NotFoundError, ValueError, OSError, KeyError) as e:
             log.warning(f"[vectorstore] Query variant failed '{q}': {e}")
             variant_failures += 1
             continue

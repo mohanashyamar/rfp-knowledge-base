@@ -43,7 +43,7 @@ def _bootstrap_stdio() -> None:
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
+        except (AttributeError, OSError):
             pass
 
 
@@ -90,42 +90,47 @@ def _tcp_port_free(port: int) -> bool:
         try:
             s.connect(("127.0.0.1", port))
             return False  # connected → something is listening
-        except (ConnectionRefusedError, OSError):
+        except OSError:
             return True   # refused → port is free
+
+
+def _kill_port_psutil(port: int) -> bool:
+    """Use psutil to find and kill the process on *port*. Returns True if port is freed."""
+    import psutil
+    for conn in psutil.net_connections(kind="tcp"):
+        if conn.laddr.port == port and conn.pid:
+            try:
+                psutil.Process(conn.pid).kill()
+                time.sleep(0.6)
+                return _tcp_port_free(port)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+    return False
+
+
+def _kill_port_win32(port: int) -> bool:
+    """Use netstat + taskkill to free *port* on Windows. Returns True if port is freed."""
+    result = subprocess.run(["netstat", "-ano"], capture_output=True, text=True)
+    for line in result.stdout.splitlines():
+        if f":{port} " in line and "LISTENING" in line:
+            pid = line.split()[-1]
+            subprocess.run(["taskkill", "/F", "/PID", pid], capture_output=True)
+            time.sleep(0.6)
+            return _tcp_port_free(port)
+    return False
 
 
 def _kill_port(port: int) -> bool:
     """Kill the process occupying *port*. Returns True if the port was freed."""
-    # Try psutil first (cross-platform, most reliable)
     try:
-        import psutil
-        for conn in psutil.net_connections(kind="tcp"):
-            if conn.laddr.port == port and conn.pid:
-                try:
-                    psutil.Process(conn.pid).kill()
-                    time.sleep(0.6)
-                    return _tcp_port_free(port)
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
-                    pass
+        return _kill_port_psutil(port)
     except ImportError:
         pass
-
-    # Fallback: Windows netstat + taskkill
     if sys.platform == "win32":
         try:
-            result = subprocess.run(
-                ["netstat", "-ano"],
-                capture_output=True, text=True,
-            )
-            for line in result.stdout.splitlines():
-                if f":{port} " in line and "LISTENING" in line:
-                    pid = line.split()[-1]
-                    subprocess.run(["taskkill", "/F", "/PID", pid], capture_output=True)
-                    time.sleep(0.6)
-                    return _tcp_port_free(port)
-        except Exception:
+            return _kill_port_win32(port)
+        except (subprocess.SubprocessError, OSError):
             pass
-
     return False
 
 
@@ -177,7 +182,7 @@ def _wait_api_models_loaded(api_port: int, timeout_s: float = 600.0) -> None:
                 console.print("[green]OK[/green] Models loaded — API is accepting requests.")
                 return
             last_err = f"health db_ready={payload.get('db_ready')!r}"
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError, OSError) as err:
+        except (urllib.error.URLError, json.JSONDecodeError) as err:
             last_err = str(err)
         time.sleep(0.45)
     console.print(
@@ -242,7 +247,7 @@ def _stream(proc: subprocess.Popen, label: str, style: str) -> None:
             line = raw.rstrip()
             if line:
                 console.print(f"[{style}][{label}][/{style}] {line}")
-    except Exception:
+    except OSError:
         pass
 
 
@@ -376,7 +381,7 @@ def claude_config(
         help="Do not ask for a path when auto-discovery fails.",
     ),
 ) -> None:
-    """Update Claude Desktop claude_desktop_config.json with this project's MCP paths."""
+    """Update Claude Desktop + .mcp.json MCP paths for this project folder (run after clone or move)."""
     _banner()
     console.rule("[bold]Claude Desktop config[/bold]")
     updated = _sync_claude_desktop(
@@ -385,6 +390,216 @@ def claude_config(
     )
     if not updated:
         raise typer.Exit(1)
+
+
+def _wait_for_port_free(port: int) -> None:
+    """Poll up to 5 s for the port to free, then force-kill if still occupied."""
+    for _ in range(20):
+        if _tcp_port_free(port):
+            return
+        time.sleep(0.25)
+    _kill_port(port)
+
+
+def _precheck_api(api_port: int) -> None:
+    if not _uvicorn_import_ok():
+        console.print(
+            "[red]Cannot import uvicorn.[/red] Use project venv Python: "
+            "[bold]python app.py setup[/bold] then run this command again "
+            "(do not use bare [bold]py[/bold] if it points outside .venv)."
+        )
+        raise typer.Exit(1)
+    if not _tcp_port_free(api_port):
+        console.print(f"[yellow]>[/yellow] Port {api_port} is in use — killing occupying process…")
+        if _kill_port(api_port):
+            console.print(f"[green]OK[/green] Port {api_port} freed.")
+        else:
+            console.print(
+                f"[red]Could not free port {api_port}.[/red] "
+                f"Stop the process manually or use [bold]--api-port {api_port + 1}[/bold]"
+            )
+            raise typer.Exit(1)
+
+
+def _precheck_ui(ui_port: int, install_ui_deps: bool) -> None:
+    _ensure_ui_node_modules(install_ui_deps)
+    if not _tcp_port_free(ui_port):
+        console.print(f"[yellow]>[/yellow] Port {ui_port} is in use — killing occupying process…")
+        if _kill_port(ui_port):
+            console.print(f"[green]OK[/green] Port {ui_port} freed.")
+        else:
+            console.print(
+                f"[red]Could not free port {ui_port}.[/red] "
+                f"Stop the process manually or use [bold]--ui-port {ui_port + 1}[/bold]"
+            )
+            raise typer.Exit(1)
+
+
+def _check_mcp_after_api_start(procs: list) -> None:
+    for name, proc in procs:
+        if name == "MCP" and proc.poll() is not None:
+            console.print(
+                f"[red]MCP exited during API startup (code {proc.returncode}).[/red] "
+                "Check MCP logs — model preload may have failed."
+            )
+            _drain_subprocess_log(proc, name, "red")
+            raise typer.Exit(1)
+
+
+def _check_immediate_exits(procs: list, start_api: bool) -> None:
+    if not start_api:
+        time.sleep(1.2)
+    for name, proc in procs:
+        if proc.poll() is not None:
+            console.print(f"[red]{name} exited immediately (exit code {proc.returncode}).[/red]")
+            _drain_subprocess_log(proc, name, "red")
+            raise typer.Exit(1)
+
+
+def _launch_services(
+    start_api: bool,
+    start_mcp: bool,
+    start_ui: bool,
+    api_port: int,
+    ui_port: int,
+) -> list:
+    LOGS.mkdir(exist_ok=True)
+    procs: list = []
+
+    if start_api:
+        api_url = f"http://127.0.0.1:{api_port}"
+        console.print(f"[blue]>[/blue] Launching API process → [bold]{api_url}[/bold]")
+        console.print(
+            "[dim]  Models load inside this process first; the port opens only after that finishes.[/dim]"
+        )
+        procs.append(("API", _launch_api_proc(api_port)))
+
+    if start_mcp:
+        console.print("[blue]>[/blue] Launching MCP process")
+        console.print(
+            "[dim]  Loads embedding + reranker before the MCP stdio session handles requests.[/dim]"
+        )
+        procs.append(("MCP", _launch_mcp_proc()))
+
+    if start_api:
+        _wait_api_models_loaded(api_port)
+        _check_mcp_after_api_start(procs)
+
+    if start_ui:
+        ui_url = f"http://127.0.0.1:{ui_port}"
+        console.print(f"[blue]>[/blue] Starting UI panel on [bold]{ui_url}[/bold]")
+        ui_env = os.environ.copy()
+        ui_env["RFP_API_PORT"] = str(api_port)
+        ui_proc = subprocess.Popen(
+            _npm() + ["run", "dev", "--", "--port", str(ui_port)],
+            cwd=str(UI_DIR),
+            env=ui_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        procs.append(("UI", ui_proc))
+
+    if not procs:
+        console.print("[red]Nothing to start.[/red]")
+        raise typer.Exit(1)
+
+    _check_immediate_exits(procs, start_api)
+    return procs
+
+
+def _start_log_threads(procs: list) -> None:
+    for name, proc in procs:
+        if name == "API":
+            style = "blue"
+        elif name == "MCP":
+            style = "magenta"
+        else:
+            style = "green"
+        threading.Thread(target=_stream, args=(proc, name, style), daemon=True).start()
+
+
+def _restart_mcp_in_procs(procs: list) -> None:
+    mcp_proc = next((p for n, p in procs if n == "MCP"), None)
+    if mcp_proc is None:
+        console.print("[yellow]![/yellow] MCP is not managed by this app.py session.")
+        return
+    try:
+        mcp_proc.terminate()
+        mcp_proc.wait(timeout=5)
+    except (subprocess.TimeoutExpired, OSError):
+        mcp_proc.kill()
+    new_mcp = _launch_mcp_proc()
+    updated = [(n, p) for n, p in procs if n != "MCP"] + [("MCP", new_mcp)]
+    procs.clear()
+    procs.extend(updated)
+    threading.Thread(target=_stream, args=(new_mcp, "MCP", "magenta"), daemon=True).start()
+
+
+def _handle_dead_proc(
+    name: str,
+    old_proc: subprocess.Popen,
+    procs: list,
+    start_api: bool,
+    api_port: int,
+) -> bool:
+    """Handle one dead process entry. Updates *procs* in-place. Returns True if loop should stop."""
+    if name == "API" and old_proc.returncode == _RESTART_CODE and start_api:
+        console.print("[yellow]>[/yellow] API restarting with updated config…")
+        _wait_for_port_free(api_port)
+        new_proc = _launch_api_proc(api_port)
+        updated = [(n, p) for n, p in procs if n != "API"] + [("API", new_proc)]
+        procs.clear()
+        procs.extend(updated)
+        threading.Thread(target=_stream, args=(new_proc, "API", "blue"), daemon=True).start()
+        console.print("[green]OK[/green] API process restarted — models loading…")
+        return False
+    if name == "API" and old_proc.returncode == _RESTART_ALL_CODE and start_api:
+        console.print("[yellow]>[/yellow] API requested full restart (API + MCP)…")
+        _wait_for_port_free(api_port)
+        new_api = _launch_api_proc(api_port)
+        updated = [(n, p) for n, p in procs if n != "API"] + [("API", new_api)]
+        procs.clear()
+        procs.extend(updated)
+        threading.Thread(target=_stream, args=(new_api, "API", "blue"), daemon=True).start()
+        _restart_mcp_in_procs(procs)
+        console.print("[green]OK[/green] API and MCP restarted.")
+        return False
+    console.print(f"[red]{name} exited unexpectedly (code {old_proc.returncode}).[/red]")
+    return True
+
+
+def _run_monitor_loop(procs: list, start_api: bool, api_port: int) -> None:
+    try:
+        while True:
+            time.sleep(0.5)
+            dead = [(n, p) for n, p in procs if p.poll() is not None]
+            if not dead:
+                continue
+            should_stop = False
+            for name, old_proc in dead:
+                if _handle_dead_proc(name, old_proc, procs, start_api, api_port):
+                    should_stop = True
+            if should_stop:
+                break
+    except KeyboardInterrupt:
+        console.print()
+
+
+def _stop_services(procs: list) -> None:
+    if not procs:
+        return
+    console.print("[yellow]>[/yellow] Stopping services…")
+    for name, proc in procs:
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except (subprocess.TimeoutExpired, OSError):
+            proc.kill()
+        console.print(f"  [dim]Stopped {name}[/dim]")
 
 
 @app.command()
@@ -437,180 +652,63 @@ def start(
 
     _configure_hf_offline_for_cli()
 
-    procs: list[tuple[str, subprocess.Popen]] = []
-    LOGS.mkdir(exist_ok=True)
-
     if start_api:
-        if not _uvicorn_import_ok():
-            console.print(
-                "[red]Cannot import uvicorn.[/red] Use project venv Python: "
-                "[bold]python app.py setup[/bold] then run this command again "
-                "(do not use bare [bold]py[/bold] if it points outside .venv)."
-            )
-            raise typer.Exit(1)
-        if not _tcp_port_free(api_port):
-            console.print(f"[yellow]>[/yellow] Port {api_port} is in use — killing occupying process…")
-            if _kill_port(api_port):
-                console.print(f"[green]OK[/green] Port {api_port} freed.")
-            else:
-                console.print(
-                    f"[red]Could not free port {api_port}.[/red] "
-                    f"Stop the process manually or use [bold]--api-port {api_port + 1}[/bold]"
-                )
-                raise typer.Exit(1)
+        _precheck_api(api_port)
 
     if start_ui:
-        _ensure_ui_node_modules(install_ui_deps)
-        if not _tcp_port_free(ui_port):
-            console.print(f"[yellow]>[/yellow] Port {ui_port} is in use — killing occupying process…")
-            if _kill_port(ui_port):
-                console.print(f"[green]OK[/green] Port {ui_port} freed.")
-            else:
-                console.print(
-                    f"[red]Could not free port {ui_port}.[/red] "
-                    f"Stop the process manually or use [bold]--ui-port {ui_port + 1}[/bold]"
-                )
-                raise typer.Exit(1)
+        _precheck_ui(ui_port, install_ui_deps)
 
+    procs: list = []
     try:
-        if start_api:
-            api_url = f"http://127.0.0.1:{api_port}"
-            console.print(f"[blue]>[/blue] Launching API process → [bold]{api_url}[/bold]")
-            console.print(
-                "[dim]  Models load inside this process first; the port opens only after that finishes.[/dim]"
-            )
-            procs.append(("API", _launch_api_proc(api_port)))
-
-        if start_mcp:
-            console.print("[blue]>[/blue] Launching MCP process")
-            console.print(
-                "[dim]  Loads embedding + reranker before the MCP stdio session handles requests.[/dim]"
-            )
-            procs.append(("MCP", _launch_mcp_proc()))
-
-        if start_api:
-            _wait_api_models_loaded(api_port)
-            for name, proc in list(procs):
-                if name == "MCP" and proc.poll() is not None:
-                    console.print(
-                        f"[red]MCP exited during API startup (code {proc.returncode}).[/red] "
-                        "Check MCP logs — model preload may have failed."
-                    )
-                    _drain_subprocess_log(proc, name, "red")
-                    raise typer.Exit(1)
-
-        if start_ui:
-            ui_url = f"http://127.0.0.1:{ui_port}"
-            console.print(f"[blue]>[/blue] Starting UI panel on [bold]{ui_url}[/bold]")
-            ui_env = os.environ.copy()
-            ui_env["RFP_API_PORT"] = str(api_port)
-            ui_proc = subprocess.Popen(
-                _npm() + ["run", "dev", "--", "--port", str(ui_port)],
-                cwd=str(UI_DIR),
-                env=ui_env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-            )
-            procs.append(("UI", ui_proc))
-
-        if not procs:
-            console.print("[red]Nothing to start.[/red]")
-            raise typer.Exit(1)
-
-        if not start_api:
-            time.sleep(1.2)
-        for name, proc in list(procs):
-            if proc.poll() is not None:
-                console.print(f"[red]{name} exited immediately (exit code {proc.returncode}).[/red]")
-                _drain_subprocess_log(proc, name, "red")
-                raise typer.Exit(1)
-
-        for name, proc in procs:
-            style = "blue" if name == "API" else ("magenta" if name == "MCP" else "green")
-            threading.Thread(
-                target=_stream, args=(proc, name, style), daemon=True,
-            ).start()
-
+        procs = _launch_services(start_api, start_mcp, start_ui, api_port, ui_port)
+        _start_log_threads(procs)
         console.print()
         console.print("[dim]Press Ctrl+C to stop all services.[/dim]")
         console.print()
-
-        try:
-            while True:
-                time.sleep(0.5)
-                dead = [(n, p) for n, p in procs if p.poll() is not None]
-                if not dead:
-                    continue
-
-                should_stop = False
-                for name, old_proc in dead:
-                    if name == "API" and old_proc.returncode == _RESTART_CODE and start_api:
-                        console.print("[yellow]>[/yellow] API restarting with updated config…")
-                        # Wait up to 5 s for the port to free after the process exits
-                        for _ in range(20):
-                            if _tcp_port_free(api_port):
-                                break
-                            time.sleep(0.25)
-                        else:
-                            _kill_port(api_port)
-                        new_proc = _launch_api_proc(api_port)
-                        procs = [(n, p) for n, p in procs if n != "API"] + [("API", new_proc)]
-                        threading.Thread(
-                            target=_stream, args=(new_proc, "API", "blue"), daemon=True,
-                        ).start()
-                        console.print("[green]OK[/green] API process restarted — models loading…")
-                    elif name == "API" and old_proc.returncode == _RESTART_ALL_CODE and start_api:
-                        console.print("[yellow]>[/yellow] API requested full restart (API + MCP)…")
-                        for _ in range(20):
-                            if _tcp_port_free(api_port):
-                                break
-                            time.sleep(0.25)
-                        else:
-                            _kill_port(api_port)
-                        new_api = _launch_api_proc(api_port)
-                        procs = [(n, p) for n, p in procs if n != "API"] + [("API", new_api)]
-                        threading.Thread(
-                            target=_stream, args=(new_api, "API", "blue"), daemon=True,
-                        ).start()
-
-                        mcp_proc = next((p for n, p in procs if n == "MCP"), None)
-                        if mcp_proc is not None:
-                            try:
-                                mcp_proc.terminate()
-                                mcp_proc.wait(timeout=5)
-                            except Exception:
-                                mcp_proc.kill()
-                            new_mcp = _launch_mcp_proc()
-                            procs = [(n, p) for n, p in procs if n != "MCP"] + [("MCP", new_mcp)]
-                            threading.Thread(
-                                target=_stream, args=(new_mcp, "MCP", "magenta"), daemon=True,
-                            ).start()
-                            console.print("[green]OK[/green] API and MCP restarted.")
-                        else:
-                            console.print("[yellow]![/yellow] MCP is not managed by this app.py session.")
-                    else:
-                        console.print(f"[red]{name} exited unexpectedly (code {old_proc.returncode}).[/red]")
-                        should_stop = True
-
-                if should_stop:
-                    break
-        except KeyboardInterrupt:
-            console.print()
-
+        _run_monitor_loop(procs, start_api, api_port)
     finally:
-        if procs:
-            console.print("[yellow]>[/yellow] Stopping services…")
-            for name, proc in procs:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=5)
-                except Exception:
-                    proc.kill()
-                console.print(f"  [dim]Stopped {name}[/dim]")
+        _stop_services(procs)
+
+
+def _get_json(url: str, timeout: float = 3.0):
+    import httpx
+    try:
+        r = httpx.get(url, timeout=timeout)
+        if not r.headers.get("content-type", "").startswith("application/json"):
+            return None
+        return r.json()
+    except (httpx.HTTPError, json.JSONDecodeError, OSError):
+        return None
+
+
+def _http_ok(url: str, timeout: float = 3.0) -> bool:
+    import httpx
+    try:
+        r = httpx.get(url, timeout=timeout)
+        return r.status_code < 500
+    except (httpx.HTTPError, OSError):
+        return False
+
+
+def _api_detail(api_data: dict) -> str:
+    chunks = api_data.get("chunk_count")
+    model = api_data.get("embedding_model") or ""
+    detail = f"db_ready={bool(api_data.get('db_ready'))}"
+    if chunks is not None:
+        detail += f", chunks={chunks}"
+    if model:
+        detail += f", model={model}"
+    return detail
+
+
+def _add_kb_row(table, api_base: str) -> None:
+    stat = _get_json(f"{api_base}/api/status")
+    if stat:
+        chunks = stat.get("chunk_count", 0)
+        sources = stat.get("source_files") or []
+        n_sources = len(sources) if isinstance(sources, list) else 0
+        status_text = "[green]indexed[/green]" if chunks else "[yellow]empty[/yellow]"
+        table.add_row("Knowledge Base", "", status_text, f"{chunks:,} chunks - {n_sources} files")
 
 
 @app.command()
@@ -619,29 +717,11 @@ def status(
     ui_port: int = typer.Option(DEFAULT_UI_PORT, "--ui-port", help="UI port to probe."),
 ) -> None:
     """Show the live health status of all services."""
-    import httpx
-
     _banner()
     console.rule("[bold]Status[/bold]")
 
     api_base = f"http://127.0.0.1:{api_port}"
     ui_base = f"http://127.0.0.1:{ui_port}"
-
-    def _get_json(url: str, timeout: float = 3.0):
-        try:
-            r = httpx.get(url, timeout=timeout)
-            if not r.headers.get("content-type", "").startswith("application/json"):
-                return None
-            return r.json()
-        except Exception:
-            return None
-
-    def _http_ok(url: str, timeout: float = 3.0) -> bool:
-        try:
-            r = httpx.get(url, timeout=timeout)
-            return r.status_code < 500
-        except Exception:
-            return False
 
     api_data = _get_json(f"{api_base}/api/health")
     ui_ok = _http_ok(ui_base)
@@ -653,15 +733,7 @@ def status(
     table.add_column("Detail")
 
     if api_data is not None:
-        db_ready = bool(api_data.get("db_ready"))
-        chunks = api_data.get("chunk_count")
-        model = api_data.get("embedding_model") or ""
-        detail = f"db_ready={db_ready}"
-        if chunks is not None:
-            detail += f", chunks={chunks}"
-        if model:
-            detail += f", model={model}"
-        table.add_row("API", api_base, "[green]running[/green]", detail)
+        table.add_row("API", api_base, "[green]running[/green]", _api_detail(api_data))
     else:
         table.add_row(
             "API",
@@ -681,17 +753,7 @@ def status(
         )
 
     if api_data is not None:
-        stat = _get_json(f"{api_base}/api/status")
-        if stat:
-            chunks = stat.get("chunk_count", 0)
-            sources = stat.get("source_files") or []
-            n_sources = len(sources) if isinstance(sources, list) else 0
-            table.add_row(
-                "Knowledge Base",
-                "",
-                "[green]indexed[/green]" if chunks else "[yellow]empty[/yellow]",
-                f"{chunks:,} chunks - {n_sources} files",
-            )
+        _add_kb_row(table, api_base)
 
     console.print()
     console.print(table)

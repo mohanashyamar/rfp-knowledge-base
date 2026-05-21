@@ -124,17 +124,16 @@ async def _fetch_gemini_models_by_kind(api_key: str, kind: str) -> list[str]:
         for row in rows:
             name = row.get("name", "").replace("models/", "")
             methods = set(row.get("supportedGenerationMethods", []))
-            if kind == "embedding":
-                if "embedContent" in methods or "batchEmbedContents" in methods:
-                    models.append(name)
-            elif kind in {"chat", "reranking"}:
-                if "generateContent" in methods:
-                    models.append(name)
+            embed_ok = kind == "embedding" and (
+                "embedContent" in methods or "batchEmbedContents" in methods
+            )
+            generate_ok = kind in {"chat", "reranking"} and "generateContent" in methods
+            if embed_ok or generate_ok:
+                models.append(name)
         models = sorted(set(models))
         if kind == "reranking":
             prioritized = [m for m in models if "flash" in m.lower() or "pro" in m.lower()]
-            if prioritized:
-                models = prioritized
+            models = prioritized if prioritized else models
         return models
 
 
@@ -193,6 +192,9 @@ async def get_provider_models(req: ProviderModelsRequest):
     "/gemini-models",
     response_model=GeminiModelsResponse,
     summary="Fetch Gemini models filtered by section kind",
+    responses={
+        403: {"description": "Cloud inference is not enabled"},
+    },
 )
 async def get_gemini_models(req: GeminiModelsRequest):
     if not is_cloud_inference_enabled():

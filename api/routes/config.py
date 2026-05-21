@@ -206,7 +206,7 @@ def _merged_config_from_disk() -> dict[str, str]:
     return out
 
 
-def _merged_after_updates(disk: dict[str, str], updates: dict[str, str]) -> dict[str, str]:
+def _merged_after_updates(updates: dict[str, str]) -> dict[str, str]:
     base = _merged_config_from_disk()
     for key, value in updates.items():
         base[key] = value
@@ -223,7 +223,14 @@ class ConfigUpdate(BaseModel):
     updates: dict[str, str]
 
 
-@router.put("")
+@router.put(
+    "",
+    responses={
+        400: {
+            "description": "Disallowed config keys or invalid inference stack configuration",
+        },
+    },
+)
 def update_config(body: ConfigUpdate):
     """
     Write changed values back to the `.env` file.
@@ -239,7 +246,7 @@ def update_config(body: ConfigUpdate):
     raw_disk = dict(dotenv_values(_ENV_PATH)) if _ENV_PATH.exists() else {}
     merged_updates = normalize_cloud_only_env(normalize_local_only_env(dict(body.updates)))
     try:
-        validate_config_stack(_merged_after_updates(raw_disk, merged_updates))
+        validate_config_stack(_merged_after_updates(merged_updates))
     except InferenceStackError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     value_changed_keys = _keys_with_value_changes(merged_updates, raw_disk)

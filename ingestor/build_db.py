@@ -69,6 +69,40 @@ def _build_embed_text(chunk_text: str, source: str, heading: str) -> str:
     return f"[Source: {source}]\n{chunk_text}"
 
 
+def _make_token_splitter():
+    """Create a token text splitter, falling back to a smaller model on failure."""
+    kw = {"model_kwargs": hf_model_kwargs()}
+    try:
+        return SentenceTransformersTokenTextSplitter(
+            model_name=config.EMBEDDING_MODEL,
+            chunk_size=config.INGEST_CHUNK_SIZE_TOKENS,
+            chunk_overlap=config.INGEST_CHUNK_OVERLAP_TOKENS,
+            **kw,
+        )
+    except (OSError, ValueError, RuntimeError):
+        return SentenceTransformersTokenTextSplitter(
+            model_name="sentence-transformers/all-MiniLM-L6-v2",
+            chunk_size=config.INGEST_CHUNK_SIZE_TOKENS,
+            chunk_overlap=config.INGEST_CHUNK_OVERLAP_TOKENS,
+            **kw,
+        )
+
+
+def _collect_tabular_chunks(raw_text: str, section_meta: dict) -> list[dict]:
+    """Return a list of zero or one chunk dicts for a tabular row."""
+    candidate = raw_text.strip()
+    if len(candidate) < config.INGEST_MIN_CHUNK_CHARS:
+        return []
+    rerank_text = (section_meta.get("rerank_text") or "").strip() or candidate
+    return [{
+        "embed_text": candidate,
+        "rerank_text": rerank_text[:1500],
+        "heading": "",
+        "page": section_meta.get("page", 1),
+        "total": section_meta.get("total", 1),
+    }]
+
+
 def _process_file_chunks(filepath_str: str) -> list[dict]:
     """
     Parse and chunk one file in a worker process.
@@ -86,43 +120,17 @@ def _process_file_chunks(filepath_str: str) -> list[dict]:
         headers_to_split_on=HEADERS_TO_SPLIT_ON,
         strip_headers=False,
     )
-    fallback_tokenizer = "sentence-transformers/all-MiniLM-L6-v2"
-    _splitter_kw = {"model_kwargs": hf_model_kwargs()}
-    try:
-        token_splitter = SentenceTransformersTokenTextSplitter(
-            model_name=config.EMBEDDING_MODEL,
-            chunk_size=config.INGEST_CHUNK_SIZE_TOKENS,
-            chunk_overlap=config.INGEST_CHUNK_OVERLAP_TOKENS,
-            **_splitter_kw,
-        )
-    except Exception:
-        token_splitter = SentenceTransformersTokenTextSplitter(
-            model_name=fallback_tokenizer,
-            chunk_size=config.INGEST_CHUNK_SIZE_TOKENS,
-            chunk_overlap=config.INGEST_CHUNK_OVERLAP_TOKENS,
-            **_splitter_kw,
-        )
+    token_splitter = _make_token_splitter()
 
     for raw_text, section_meta in parse_file(str(filepath)):
         if is_tabular:
-            candidate = raw_text.strip()
-            if len(candidate) < config.INGEST_MIN_CHUNK_CHARS:
-                continue
-            rerank_text = (section_meta.get("rerank_text") or "").strip() or candidate
-            output.append({
-                "embed_text": candidate,
-                "rerank_text": rerank_text[:1500],
-                "heading": "",
-                "page": section_meta.get("page", 1),
-                "total": section_meta.get("total", 1),
-            })
+            output.extend(_collect_tabular_chunks(raw_text, section_meta))
             continue
 
         header_docs = header_splitter.split_text(raw_text)
         if not header_docs:
             continue
-        token_chunks = token_splitter.split_documents(header_docs)
-        for chunk_doc in token_chunks:
+        for chunk_doc in token_splitter.split_documents(header_docs):
             chunk_text = chunk_doc.page_content.strip()
             if not chunk_text or len(chunk_text) < config.INGEST_MIN_CHUNK_CHARS:
                 continue
@@ -136,6 +144,129 @@ def _process_file_chunks(filepath_str: str) -> list[dict]:
                 "total": section_meta.get("total", 1),
             })
     return output
+
+
+# ── Ingestion helpers ──────────────────────────────────────────────────────────
+
+def _setup_collection(client, embedding_fn, clean_first: bool):
+    """Create or open the ChromaDB collection. Returns (collection, existing_hashes)."""
+    if clean_first:
+        try:
+            client.delete_collection(config.active_collection_name())
+            log.info("[2/5] Cleared existing collection (clean rebuild).")
+        except Exception as exc:
+            log.warning("Could not delete existing collection (may not exist yet): %s", exc)
+        collection = client.create_collection(
+            name=config.active_collection_name(),
+            embedding_function=embedding_fn,
+            metadata={"hnsw:space": "cosine"},
+        )
+        return collection, set()
+
+    try:
+        collection = client.get_collection(
+            name=config.active_collection_name(),
+            embedding_function=embedding_fn,
+        )
+        meta_data = collection.get(include=["metadatas"])
+        existing_hashes = {
+            m["doc_hash"] for m in meta_data["metadatas"] if "doc_hash" in m
+        }
+        log.info(
+            f"[2/5] Opened existing collection — "
+            f"{collection.count()} chunks, {len(existing_hashes)} unique file hashes."
+        )
+        return collection, existing_hashes
+    except Exception as exc:
+        log.warning("Collection not found or unreadable (%s); creating new one.", exc)
+        collection = client.create_collection(
+            name=config.active_collection_name(),
+            embedding_function=embedding_fn,
+            metadata={"hnsw:space": "cosine"},
+        )
+        log.info("[2/5] Created new collection.")
+        return collection, set()
+
+
+def _build_meta_row(
+    filepath: Path,
+    doc_hash: str,
+    ingested_at: str,
+    chunk_idx: int,
+    item: dict,
+) -> dict:
+    meta_row = {
+        "source": filepath.name,
+        "type": filepath.suffix.lstrip("."),
+        "page": item["page"],
+        "total": item["total"],
+        "heading": item["heading"],
+        "doc_hash": doc_hash,
+        "ingested_at": ingested_at,
+        "chunk_index": chunk_idx,
+    }
+    if item.get("rerank_text"):
+        meta_row["rerank_text"] = item["rerank_text"]
+    return meta_row
+
+
+def _accumulate_chunks(
+    parsed_chunks: list,
+    filepath: Path,
+    doc_hash: str,
+    ingested_at: str,
+    chunk_idx: int,
+    all_embed_texts: list,
+    all_metas: list,
+    all_ids: list,
+) -> int:
+    for item in parsed_chunks:
+        all_embed_texts.append(item["embed_text"])
+        all_metas.append(_build_meta_row(filepath, doc_hash, ingested_at, chunk_idx, item))
+        all_ids.append(f"chunk_{chunk_idx}")
+        chunk_idx += 1
+    return chunk_idx
+
+
+def _gather_all_chunks(
+    new_files: list,
+    chunk_idx_start: int,
+    ingested_at: str,
+    worker_count: int,
+) -> tuple:
+    """Parse+chunk all files; return (all_embed_texts, all_metas, all_ids)."""
+    all_embed_texts: list[str] = []
+    all_metas: list[dict] = []
+    all_ids: list[str] = []
+    chunk_idx = chunk_idx_start
+
+    if worker_count <= 1:
+        for filepath in new_files:
+            parsed_chunks = _process_file_chunks(str(filepath))
+            chunk_idx = _accumulate_chunks(
+                parsed_chunks, filepath, _file_hash(filepath),
+                ingested_at, chunk_idx, all_embed_texts, all_metas, all_ids,
+            )
+    else:
+        file_by_path = {str(p): p for p in new_files}
+        with ProcessPoolExecutor(max_workers=worker_count) as executor:
+            futures = {executor.submit(_process_file_chunks, str(p)): str(p) for p in new_files}
+            for future in as_completed(futures):
+                filepath = file_by_path[futures[future]]
+                try:
+                    parsed_chunks = future.result()
+                except Exception as worker_error:
+                    log.error(f"  Worker failed for {filepath.name}: {worker_error}")
+                    continue
+                chunk_idx = _accumulate_chunks(
+                    parsed_chunks, filepath, _file_hash(filepath),
+                    ingested_at, chunk_idx, all_embed_texts, all_metas, all_ids,
+                )
+        merged = sorted(zip(all_ids, all_embed_texts, all_metas), key=lambda t: t[0])
+        if merged:
+            all_ids, all_embed_texts, all_metas = (list(x) for x in zip(*merged))
+
+    return all_embed_texts, all_metas, all_ids
 
 
 # ── Main ───────────────────────────────────────────────────────────────────────
@@ -191,42 +322,7 @@ def build_database():
 
     # ── Set up ChromaDB collection ──────────────────────────────────────────────
     client = chromadb.PersistentClient(path=str(config.active_vector_db_path()))
-
-    if clean_first:
-        try:
-            client.delete_collection(config.active_collection_name())
-            log.info("[2/5] Cleared existing collection (clean rebuild).")
-        except Exception:
-            pass
-        collection = client.create_collection(
-            name=config.active_collection_name(),
-            embedding_function=embedding_fn,
-            metadata={"hnsw:space": "cosine"},
-        )
-        existing_hashes: set[str] = set()
-    else:
-        # Additive: open existing collection or create a fresh one
-        try:
-            collection = client.get_collection(
-                name=config.active_collection_name(),
-                embedding_function=embedding_fn,
-            )
-            meta_data = collection.get(include=["metadatas"])
-            existing_hashes = {
-                m["doc_hash"] for m in meta_data["metadatas"] if "doc_hash" in m
-            }
-            log.info(
-                f"[2/5] Opened existing collection — "
-                f"{collection.count()} chunks, {len(existing_hashes)} unique file hashes."
-            )
-        except Exception:
-            collection = client.create_collection(
-                name=config.active_collection_name(),
-                embedding_function=embedding_fn,
-                metadata={"hnsw:space": "cosine"},
-            )
-            existing_hashes = set()
-            log.info("[2/5] Created new collection.")
+    collection, existing_hashes = _setup_collection(client, embedding_fn, clean_first)
 
     # ── Skip already-indexed files ──────────────────────────────────────────────
     new_files = [f for f in all_files if _file_hash(f) not in existing_hashes]
@@ -244,74 +340,11 @@ def build_database():
     log.info("[3/5] Parsing/chunking worker pool ready.")
     log.info(f"[4/5] Parsing and chunking {len(new_files)} file(s)…")
 
-    all_embed_texts: list[str]  = []
-    all_metas:       list[dict] = []
-    all_ids:         list[str]  = []
     ingested_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    # Derive the next chunk_idx from how many are already in the collection
-    chunk_idx = collection.count()
-
-    file_by_path = {str(path): path for path in new_files}
     worker_count = min(len(new_files), config.INGEST_PARSE_WORKERS)
-    if worker_count <= 1:
-        for filepath in new_files:
-            parsed_chunks = _process_file_chunks(str(filepath))
-            doc_hash = _file_hash(filepath)
-            for item in parsed_chunks:
-                all_embed_texts.append(item["embed_text"])
-                meta_row = {
-                    "source": filepath.name,
-                    "type": filepath.suffix.lstrip("."),
-                    "page": item["page"],
-                    "total": item["total"],
-                    "heading": item["heading"],
-                    "doc_hash": doc_hash,
-                    "ingested_at": ingested_at,
-                    "chunk_index": chunk_idx,
-                }
-                if item.get("rerank_text"):
-                    meta_row["rerank_text"] = item["rerank_text"]
-                all_metas.append(meta_row)
-                all_ids.append(f"chunk_{chunk_idx}")
-                chunk_idx += 1
-    else:
-        with ProcessPoolExecutor(max_workers=worker_count) as executor:
-            futures = {executor.submit(_process_file_chunks, str(path)): str(path) for path in new_files}
-            for future in as_completed(futures):
-                file_path = futures[future]
-                filepath = file_by_path[file_path]
-                doc_hash = _file_hash(filepath)
-                try:
-                    parsed_chunks = future.result()
-                except Exception as worker_error:
-                    log.error(f"  Worker failed for {filepath.name}: {worker_error}")
-                    continue
-                for item in parsed_chunks:
-                    all_embed_texts.append(item["embed_text"])
-                    meta_row = {
-                        "source": filepath.name,
-                        "type": filepath.suffix.lstrip("."),
-                        "page": item["page"],
-                        "total": item["total"],
-                        "heading": item["heading"],
-                        "doc_hash": doc_hash,
-                        "ingested_at": ingested_at,
-                        "chunk_index": chunk_idx,
-                    }
-                    if item.get("rerank_text"):
-                        meta_row["rerank_text"] = item["rerank_text"]
-                    all_metas.append(meta_row)
-                    all_ids.append(f"chunk_{chunk_idx}")
-                    chunk_idx += 1
-
-    if worker_count > 1:
-        # Preserve deterministic ordering for reproducible benchmark comparisons.
-        merged = list(zip(all_ids, all_embed_texts, all_metas))
-        merged.sort(key=lambda item: item[0])
-        all_ids = [item[0] for item in merged]
-        all_embed_texts = [item[1] for item in merged]
-        all_metas = [item[2] for item in merged]
+    all_embed_texts, all_metas, all_ids = _gather_all_chunks(
+        new_files, collection.count(), ingested_at, worker_count,
+    )
 
     log.info(f"      New chunks produced: {len(all_embed_texts)}")
 

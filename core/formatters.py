@@ -41,7 +41,7 @@ def compile_xml_context(results: list[Any]) -> str:
 
         lines.append(f'  <document index="{i}" source="{source}" page="{page}"{score_attr}>')
         lines.append(f'    {doc}')
-        lines.append(f'  </document>')
+        lines.append('  </document>')
         
     lines.append("</rfp_reference_materials>")
     return "\n".join(lines)

@@ -78,7 +78,7 @@ class InMemoryLogHandler(logging.Handler):
                         dead.append(q)
                 for q in dead:
                     _subscribers.remove(q)
-        except Exception:
+        except Exception:  # noqa: BLE001 — logging.Handler.emit() contract requires broad catch
             self.handleError(record)
 
 

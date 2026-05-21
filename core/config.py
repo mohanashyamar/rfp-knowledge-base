@@ -14,48 +14,34 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
-def _parse_positive_int_env(var_name: str, raw: str | None, default: int) -> int:
+def _parse_positive_env(var_name: str, raw: str | None, default, type_fn):
     if raw is None or raw.strip() == "":
         return default
     try:
-        value = int(raw.strip())
+        value = type_fn(raw.strip())
     except ValueError:
         warnings.warn(
-            f"{var_name} invalid integer {raw!r}; using default {default}",
+            f"{var_name} invalid value {raw!r}; using default {default}",
             UserWarning,
-            stacklevel=2,
+            stacklevel=3,
         )
         return default
     if value <= 0:
         warnings.warn(
             f"{var_name} must be > 0 (got {value}); using default {default}",
             UserWarning,
-            stacklevel=2,
+            stacklevel=3,
         )
         return default
     return value
+
+
+def _parse_positive_int_env(var_name: str, raw: str | None, default: int) -> int:
+    return _parse_positive_env(var_name, raw, default, int)
 
 
 def _parse_positive_float_env(var_name: str, raw: str | None, default: float) -> float:
-    if raw is None or raw.strip() == "":
-        return default
-    try:
-        value = float(raw.strip())
-    except ValueError:
-        warnings.warn(
-            f"{var_name} invalid float {raw!r}; using default {default}",
-            UserWarning,
-            stacklevel=2,
-        )
-        return default
-    if value <= 0:
-        warnings.warn(
-            f"{var_name} must be > 0 (got {value}); using default {default}",
-            UserWarning,
-            stacklevel=2,
-        )
-        return default
-    return value
+    return _parse_positive_env(var_name, raw, default, float)
 
 
 _MAX_INGEST_CHUNK_TOKENS = 32768

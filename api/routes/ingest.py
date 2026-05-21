@@ -28,8 +28,9 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Optional, List
+from typing import Annotated, Optional, List
 
+import chromadb
 from fastapi import APIRouter, HTTPException, UploadFile, File
 from pydantic import BaseModel
 from core.logger import log
@@ -59,10 +60,78 @@ def _find_python() -> str:
     return sys.executable
 
 
+def _append_job_log(message: str) -> None:
+    with _lock:
+        _job["logs"].append(message)
+
+
+def _raise_if_job_running(detail: str) -> None:
+    with _lock:
+        if _job["running"]:
+            raise HTTPException(status_code=409, detail=detail)
+
+
+def _ingest_subprocess_env(
+    clean_first: bool,
+    formats: list[str] | None,
+    staged_paths: list[str],
+) -> dict[str, str]:
+    env = os.environ.copy()
+    if clean_first:
+        env["INGEST_CLEAN_FIRST"] = "true"
+    if formats:
+        env["INGEST_FORMATS"] = ",".join(formats)
+    if staged_paths:
+        env["INGEST_FILES"] = ",".join(staged_paths)
+    return env
+
+
+def _run_ingest_subprocess(env: dict[str, str]) -> int:
+    proc = subprocess.Popen(
+        [_find_python(), "ingestor/build_db.py"],
+        cwd=str(ROOT),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        env=env,
+    )
+    for line in proc.stdout:  # type: ignore[union-attr]
+        stripped = line.rstrip()
+        if stripped:
+            _append_job_log(stripped)
+    proc.wait()
+    return proc.returncode
+
+
+def _delete_staged_files(paths: list[str]) -> None:
+    for path in paths:
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("Could not delete staged file %s: %s", path, exc)
+
+
+def _reload_vectorstore_after_ingest() -> None:
+    try:
+        from core import vectorstore
+        vectorstore.db.load()
+        _append_job_log("Vectorstore reloaded — new chunks are searchable.")
+    except (OSError, RuntimeError, ValueError) as exc:
+        _append_job_log(f"Reload warning: {exc}")
+
+
 def _run_job(clean_first: bool, formats: list[str] | None, staged_paths: list[str]) -> None:
     with _lock:
-        _job.update(running=True, status="running",
-                    logs=[], started_at=time.time(), finished_at=None)
+        _job.update(
+            running=True,
+            status="running",
+            logs=[],
+            started_at=time.time(),
+            finished_at=None,
+        )
 
     log.info(
         f"INGEST job started | clean_first={clean_first} | "
@@ -70,61 +139,17 @@ def _run_job(clean_first: bool, formats: list[str] | None, staged_paths: list[st
     )
     exit_code = 1
     try:
-        env = os.environ.copy()
-        if clean_first:
-            env["INGEST_CLEAN_FIRST"] = "true"
-        if formats:
-            env["INGEST_FORMATS"] = ",".join(formats)
-        if staged_paths:
-            env["INGEST_FILES"] = ",".join(staged_paths)
-
-        proc = subprocess.Popen(
-            [_find_python(), "ingestor/build_db.py"],
-            cwd=str(ROOT),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            env=env,
+        exit_code = _run_ingest_subprocess(
+            _ingest_subprocess_env(clean_first, formats, staged_paths)
         )
-
-        for line in proc.stdout:                      # type: ignore[union-attr]
-            stripped = line.rstrip()
-            if stripped:
-                with _lock:
-                    _job["logs"].append(stripped)
-
-        proc.wait()
-        exit_code = proc.returncode
-
-    except Exception as exc:
-        with _lock:
-            _job["logs"].append(f"ERROR: {exc}")
+    except (OSError, subprocess.SubprocessError) as exc:
+        _append_job_log(f"ERROR: {exc}")
 
     final_status = "done" if exit_code == 0 else "error"
-
-    # Delete staged files after successful ingestion — ChromaDB is the only store
     if final_status == "done" and staged_paths:
-        for p in staged_paths:
-            try:
-                Path(p).unlink(missing_ok=True)
-            except Exception:
-                pass
-
-    # Hot-reload the vectorstore so searches pick up new content immediately
+        _delete_staged_files(staged_paths)
     if final_status == "done":
-        try:
-            from core import vectorstore
-            vectorstore.db.load()
-            with _lock:
-                _job["logs"].append("Vectorstore reloaded — new chunks are searchable.")
-        except Exception as exc:
-            with _lock:
-                _job["logs"].append(f"Reload warning: {exc}")
-
-    if final_status == "done":
+        _reload_vectorstore_after_ingest()
         log.info("INGEST job done — vectorstore reloaded")
     else:
         log.error(f"INGEST job failed | exit_code={exit_code}")
@@ -133,10 +158,82 @@ def _run_job(clean_first: bool, formats: list[str] | None, staged_paths: list[st
         _job.update(running=False, status=final_status, finished_at=time.time())
 
 
+def _indexed_sources_from_chroma() -> tuple[dict[str, dict], set[str]]:
+    from core import vectorstore
+
+    indexed_sources: dict[str, dict] = {}
+    indexed_hashes: set[str] = set()
+    if not vectorstore.is_ready():
+        return indexed_sources, indexed_hashes
+    try:
+        data = vectorstore.db._collection.get(include=["metadatas"])
+        for meta in data["metadatas"]:
+            src = meta.get("source", "")
+            doc_hash = meta.get("doc_hash", "")
+            if not src:
+                continue
+            if src not in indexed_sources:
+                indexed_sources[src] = {"doc_hash": doc_hash, "chunk_count": 0}
+            indexed_sources[src]["chunk_count"] += 1
+            indexed_hashes.add(doc_hash)
+    except (chromadb.errors.NotFoundError, ValueError, KeyError) as exc:
+        log.warning("Could not read indexed files from collection: %s", exc)
+    return indexed_sources, indexed_hashes
+
+
+def _indexed_file_rows(indexed_sources: dict[str, dict]) -> list[dict]:
+    rows: list[dict] = []
+    for name, info in sorted(indexed_sources.items()):
+        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        rows.append({
+            "name": name,
+            "ext": ext,
+            "size_kb": None,
+            "doc_hash": info["doc_hash"],
+            "chunk_count": info["chunk_count"],
+            "status": "indexed",
+        })
+    return rows
+
+
+def _pending_file_rows(indexed_hashes: set[str]) -> list[dict]:
+    from ingestor.parse_files import SUPPORTED_EXTENSIONS
+
+    rows: list[dict] = []
+    for path in sorted(UPLOADS_DIR.rglob("*")):
+        if not path.is_file():
+            continue
+        if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
+            continue
+        doc_hash = hashlib.md5(path.read_bytes()).hexdigest()[:12]
+        if doc_hash in indexed_hashes:
+            path.unlink(missing_ok=True)
+            continue
+        rows.append({
+            "name": path.name,
+            "ext": path.suffix.lower().lstrip("."),
+            "size_kb": round(path.stat().st_size / 1024, 1),
+            "doc_hash": doc_hash,
+            "chunk_count": None,
+            "status": "pending",
+        })
+    return rows
+
+
+def _staged_file_paths() -> list[str]:
+    from ingestor.parse_files import SUPPORTED_EXTENSIONS
+
+    return [
+        str(path)
+        for path in sorted(UPLOADS_DIR.rglob("*"))
+        if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS
+    ]
+
+
 # ── Routes ─────────────────────────────────────────────────────────────────────
 
 @router.post("/upload")
-async def upload_files(files: List[UploadFile] = File(...)):
+async def upload_files(files: Annotated[List[UploadFile], File(...)]):
     """
     Save uploaded files to the staging area (vector_db/uploads/).
     Files stay there until the user clicks Ingest, then they are processed
@@ -186,64 +283,11 @@ def list_files():
       - 'indexed'  — unique source names already in ChromaDB
       - 'pending'  — files sitting in the upload staging area, not yet ingested
     """
-    from core import vectorstore
-    from ingestor.parse_files import SUPPORTED_EXTENSIONS
-
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-
-    # ── Indexed: pull unique sources from ChromaDB metadata ────────────────────
-    indexed_sources: dict[str, dict] = {}   # name -> {doc_hash, chunk_count}
-    indexed_hashes:  set[str]        = set()
-
-    if vectorstore.is_ready():
-        try:
-            data = vectorstore.db._collection.get(include=["metadatas"])
-            for m in data["metadatas"]:
-                src  = m.get("source", "")
-                hsh  = m.get("doc_hash", "")
-                if not src:
-                    continue
-                if src not in indexed_sources:
-                    indexed_sources[src] = {"doc_hash": hsh, "chunk_count": 0}
-                indexed_sources[src]["chunk_count"] += 1
-                indexed_hashes.add(hsh)
-        except Exception:
-            pass
-
-    files = []
-
-    for name, info in sorted(indexed_sources.items()):
-        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-        files.append({
-            "name":        name,
-            "ext":         ext,
-            "size_kb":     None,
-            "doc_hash":    info["doc_hash"],
-            "chunk_count": info["chunk_count"],
-            "status":      "indexed",
-        })
-
-    # ── Pending: files in staging dir not yet in the index ────────────────────
-    for f in sorted(UPLOADS_DIR.rglob("*")):
-        if not f.is_file():
-            continue
-        if f.suffix.lower() not in SUPPORTED_EXTENSIONS:
-            continue
-        doc_hash = hashlib.md5(f.read_bytes()).hexdigest()[:12]
-        # Skip if a file with the same hash is already indexed
-        if doc_hash in indexed_hashes:
-            f.unlink(missing_ok=True)   # clean up duplicate
-            continue
-        files.append({
-            "name":        f.name,
-            "ext":         f.suffix.lower().lstrip("."),
-            "size_kb":     round(f.stat().st_size / 1024, 1),
-            "doc_hash":    doc_hash,
-            "chunk_count": None,
-            "status":      "pending",
-        })
-
-    return {"files": files}
+    indexed_sources, indexed_hashes = _indexed_sources_from_chroma()
+    return {
+        "files": _indexed_file_rows(indexed_sources) + _pending_file_rows(indexed_hashes),
+    }
 
 
 class StartRequest(BaseModel):
@@ -251,24 +295,23 @@ class StartRequest(BaseModel):
     clean_first: bool = False
 
 
-@router.post("/start")
+@router.post(
+    "/start",
+    responses={
+        400: {"description": "No staged files to ingest"},
+        409: {"description": "Ingestion job already running"},
+    },
+)
 def start_ingest(req: StartRequest):
     """
     Ingest all files currently in the staging area.
     Returns 400 if there is nothing staged (and clean_first is False).
     Returns 409 if a job is already running.
     """
-    with _lock:
-        if _job["running"]:
-            raise HTTPException(status_code=409, detail="Ingestion already running.")
-
-    from ingestor.parse_files import SUPPORTED_EXTENSIONS
+    _raise_if_job_running("Ingestion already running.")
 
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    staged = [
-        str(f) for f in sorted(UPLOADS_DIR.rglob("*"))
-        if f.is_file() and f.suffix.lower() in SUPPORTED_EXTENSIONS
-    ]
+    staged = _staged_file_paths()
 
     if not staged and not req.clean_first:
         raise HTTPException(
@@ -303,18 +346,20 @@ def job_status():
         return dict(_job)
 
 
-@router.delete("/files/{filename}")
+@router.delete(
+    "/files/{filename}",
+    responses={
+        409: {"description": "Ingestion job already running"},
+        500: {"description": "ChromaDB delete failed"},
+        503: {"description": "Vector store not ready"},
+    },
+)
 def delete_file(filename: str):
     """
     Remove a file from the index (delete all its chunks from ChromaDB + BM25)
     or from the staging area if it hasn't been ingested yet.
     """
-    with _lock:
-        if _job["running"]:
-            raise HTTPException(
-                status_code=409,
-                detail="Ingestion is running — wait for it to finish first.",
-            )
+    _raise_if_job_running("Ingestion is running — wait for it to finish first.")
 
     # ── Delete from staging if present ────────────────────────────────────────
     staged_file = UPLOADS_DIR / filename
@@ -324,7 +369,7 @@ def delete_file(filename: str):
         return {"status": "deleted", "from": "staging"}
 
     # ── Delete from ChromaDB ───────────────────────────────────────────────────
-    import chromadb, pickle
+    import pickle
     from core import config, vectorstore
     from core.vectorstore import bump_kb_revision_marker
 
@@ -365,28 +410,27 @@ def delete_file(filename: str):
     return {"status": "deleted", "from": "index"}
 
 
-@router.post("/clean")
+@router.post(
+    "/clean",
+    responses={
+        409: {"description": "Ingestion job already running"},
+    },
+)
 def clean_database():
     """
     Wipe the vector DB collection, BM25 index, and staging area.
     Resets the in-memory vectorstore.
     """
-    with _lock:
-        if _job["running"]:
-            raise HTTPException(
-                status_code=409,
-                detail="Ingestion is running — wait for it to finish first.",
-            )
+    _raise_if_job_running("Ingestion is running — wait for it to finish first.")
 
-    import chromadb
     from core import config, vectorstore
     from core.vectorstore import bump_kb_revision_marker
 
     client = chromadb.PersistentClient(path=str(config.active_vector_db_path()))
     try:
         client.delete_collection(config.active_collection_name())
-    except Exception:
-        pass
+    except Exception as exc:
+        log.warning("Could not delete collection during clean (may not exist): %s", exc)
 
     bm25_path = config.active_vector_db_path() / "bm25_index.pkl"
     if bm25_path.exists():

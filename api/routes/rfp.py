@@ -9,9 +9,12 @@ Answer synthesis is left to the caller's LLM of choice.
 """
 
 from core.logger import log
-import time
+import asyncio
+import os
 import tempfile
+import time
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, UploadFile, File
 from markitdown import MarkItDown
@@ -31,6 +34,20 @@ _md = MarkItDown()
 CONFIDENCE_THRESHOLD = 0.5
 
 
+async def _write_upload_temp(suffix: str, content: bytes) -> str:
+    def _write() -> str:
+        fd, path = tempfile.mkstemp(suffix=suffix)
+        os.close(fd)
+        Path(path).write_bytes(content)
+        return path
+
+    return await asyncio.to_thread(_write)
+
+
+async def _remove_upload_temp(path: str) -> None:
+    await asyncio.to_thread(Path(path).unlink, missing_ok=True)
+
+
 def _results_to_chunks(ranked: list) -> list[ChunkResult]:
     return [
         ChunkResult(
@@ -46,7 +63,14 @@ def _results_to_chunks(ranked: list) -> list[ChunkResult]:
     ]
 
 
-@router.post("/fill", response_model=RFPFillResponse, summary="Fill RFP from question list")
+@router.post(
+    "/fill",
+    response_model=RFPFillResponse,
+    summary="Fill RFP from question list",
+    responses={
+        503: {"description": "Knowledge base not ready"},
+    },
+)
 async def fill_from_questions(req: RFPFillRequest):
     """
     Given a list of RFP questions, search the knowledge base for
@@ -131,9 +155,20 @@ async def fill_from_questions(req: RFPFillRequest):
     )
 
 
-@router.post("/upload", summary="Upload RFP file and return parsed text")
+@router.post(
+    "/upload",
+    summary="Upload RFP file and return parsed text",
+    responses={
+        415: {"description": "Unsupported file type"},
+        422: {"description": "Parse failed or no text extracted"},
+        503: {"description": "Knowledge base not ready"},
+    },
+)
 async def upload_and_fill(
-    file: UploadFile = File(..., description="RFP document: PDF, DOCX, XLSX, PPTX, TXT"),
+    file: Annotated[
+        UploadFile,
+        File(..., description="RFP document: PDF, DOCX, XLSX, PPTX, TXT"),
+    ],
     max_results_per_question: int = 5,
 ):
     """
@@ -162,10 +197,7 @@ async def upload_and_fill(
 
     log.info(f"RFP UPLOAD | file='{file.filename}'")
 
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-        tmp.write(await file.read())
-        tmp_path = tmp.name
-
+    tmp_path = await _write_upload_temp(suffix, await file.read())
     try:
         result = _md.convert(tmp_path)
         text = (result.text_content or "").strip()
@@ -173,7 +205,7 @@ async def upload_and_fill(
         log.error(f"RFP UPLOAD parse error: {e}")
         raise HTTPException(status_code=422, detail=f"Failed to parse file: {e}")
     finally:
-        Path(tmp_path).unlink(missing_ok=True)
+        await _remove_upload_temp(tmp_path)
 
     if not text:
         raise HTTPException(status_code=422, detail="No text could be extracted from the file.")

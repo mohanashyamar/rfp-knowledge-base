@@ -28,7 +28,16 @@ class GenerateRequest(BaseModel):
     max_results: int = Field(default=5, ge=1, le=20)
 
 
-@router.post("/generate")
+@router.post(
+    "/generate",
+    responses={
+        400: {"description": "Invalid LLM configuration or request"},
+        502: {"description": "LLM provider call failed"},
+        503: {
+            "description": "Knowledge base not ready or inference stack unavailable",
+        },
+    },
+)
 def generate_answer(req: GenerateRequest):
     """
     Retrieve relevant context from the knowledge base, then call the

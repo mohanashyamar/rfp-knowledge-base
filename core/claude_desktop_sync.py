@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 CLAUDE_CONFIG_FILENAME = "claude_desktop_config.json"
+PROJECT_MCP_JSON = ".mcp.json"
 MCP_SERVER_NAME = "rfp-knowledge-base"
 STORED_CONFIG_HINT = ".claude_desktop_path"
 MAX_PATH_PROMPT_ATTEMPTS = 3
@@ -119,6 +120,10 @@ def _path_from_user_input(raw: str) -> Path | None:
     return path.resolve()
 
 
+def _normalize_path_for_compare(value: str) -> str:
+    return os.path.normcase(os.path.normpath(value.strip()))
+
+
 def build_mcp_server_entry(project_root: Path, python_executable: str) -> dict[str, Any]:
     root = project_root.resolve()
     py = Path(python_executable).resolve()
@@ -129,6 +134,59 @@ def build_mcp_server_entry(project_root: Path, python_executable: str) -> dict[s
         "args": [str(server_script)],
         "cwd": str(root),
     }
+
+
+def is_mcp_entry_stale(
+    existing_entry: dict[str, Any] | None,
+    expected_entry: dict[str, Any],
+) -> bool:
+    """True when command, script arg, or cwd differ from the current project layout."""
+    if not existing_entry or not isinstance(existing_entry, dict):
+        return False
+    try:
+        old_cmd = _normalize_path_for_compare(str(existing_entry.get("command", "")))
+        old_cwd = _normalize_path_for_compare(str(existing_entry.get("cwd", "")))
+        old_args = existing_entry.get("args") or []
+        old_script = (
+            _normalize_path_for_compare(str(old_args[0]))
+            if isinstance(old_args, list) and old_args
+            else ""
+        )
+    except (TypeError, ValueError):
+        return True
+    new_cmd = _normalize_path_for_compare(str(expected_entry["command"]))
+    new_cwd = _normalize_path_for_compare(str(expected_entry["cwd"]))
+    new_script = _normalize_path_for_compare(str(expected_entry["args"][0]))
+    return old_cmd != new_cmd or old_cwd != new_cwd or old_script != new_script
+
+
+def _report_stale_paths(
+    console: Any,
+    existing_entry: dict[str, Any] | None,
+    expected_entry: dict[str, Any],
+) -> None:
+    if not is_mcp_entry_stale(existing_entry, expected_entry):
+        return
+    old_cwd = (existing_entry or {}).get("cwd", "(none)")
+    console.print(
+        "[yellow]MCP paths pointed at another folder — updating for this project location.[/yellow]"
+    )
+    console.print(f"[dim]  Previous cwd : {old_cwd}[/dim]")
+    console.print(f"[dim]  New cwd      : {expected_entry['cwd']}[/dim]")
+
+
+def sync_project_mcp_json(
+    project_root: Path,
+    python_executable: str,
+    *,
+    server_name: str = MCP_SERVER_NAME,
+) -> Path:
+    """Write .mcp.json in the project root (Cursor / workspace MCP config)."""
+    mcp_path = project_root.resolve() / PROJECT_MCP_JSON
+    entry = build_mcp_server_entry(project_root, python_executable)
+    payload: dict[str, Any] = {"mcpServers": {server_name: entry}}
+    mcp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return mcp_path
 
 
 def load_claude_config(config_path: Path) -> dict[str, Any]:
@@ -161,15 +219,23 @@ def sync_claude_desktop_config(
     config_path: Path,
     *,
     server_name: str = MCP_SERVER_NAME,
+    console: Any | None = None,
 ) -> dict[str, str]:
     """Merge MCP server entry; returns summary fields for logging."""
     data = load_claude_config(config_path)
     entry = build_mcp_server_entry(project_root, python_executable)
+    existing = data.get("mcpServers", {}).get(server_name)
+    if console is not None:
+        _report_stale_paths(console, existing, entry)
     data["mcpServers"][server_name] = entry
     save_claude_config(config_path, data)
     save_config_hint(project_root, config_path)
+    mcp_json_path = sync_project_mcp_json(
+        project_root, python_executable, server_name=server_name,
+    )
     return {
         "config_path": str(config_path),
+        "mcp_json_path": str(mcp_json_path),
         "server_name": server_name,
         "command": entry["command"],
         "server_script": entry["args"][0],
@@ -199,6 +265,33 @@ def prompt_for_config_path(console: Any) -> str:
     ).strip()
 
 
+def _prompt_for_config_path_with_retry(console: Any) -> "Path | None":
+    """Ask the user up to MAX_PATH_PROMPT_ATTEMPTS times; return a valid path or None."""
+    for attempt in range(1, MAX_PATH_PROMPT_ATTEMPTS + 1):
+        entered = prompt_for_config_path(console)
+        if not entered:
+            console.print("[dim]Skipped Claude Desktop config update.[/dim]")
+            return None
+        config_path = None
+        try:
+            config_path = _path_from_user_input(entered)
+        except OSError as exc:
+            console.print(f"[red]Invalid path:[/red] {exc}")
+        if config_path is not None and not config_path.is_file():
+            console.print(
+                f"[red]File not found:[/red] {config_path} "
+                f"(attempt {attempt}/{MAX_PATH_PROMPT_ATTEMPTS})"
+            )
+            config_path = None
+        if config_path is not None:
+            return config_path
+        if attempt < MAX_PATH_PROMPT_ATTEMPTS:
+            console.print("[yellow]Try again or press Enter to skip.[/yellow]")
+        else:
+            console.print("[red]Could not resolve a valid config path.[/red]")
+    return None
+
+
 def ensure_claude_desktop_config(
     project_root: Path,
     python_executable: str,
@@ -214,46 +307,28 @@ def ensure_claude_desktop_config(
     """
     config_path = resolve_config_file_path(user_path, project_root=project_root)
     if config_path is None and prompt_if_missing and console is not None:
-        for attempt in range(1, MAX_PATH_PROMPT_ATTEMPTS + 1):
-            entered = prompt_for_config_path(console)
-            if not entered:
-                console.print("[dim]Skipped Claude Desktop config update.[/dim]")
-                return False
-            try:
-                config_path = _path_from_user_input(entered)
-            except OSError as exc:
-                console.print(f"[red]Invalid path:[/red] {exc}")
-                config_path = None
-            if config_path is not None and not config_path.is_file():
-                console.print(
-                    f"[red]File not found:[/red] {config_path} "
-                    f"(attempt {attempt}/{MAX_PATH_PROMPT_ATTEMPTS})"
-                )
-                config_path = None
-            if config_path is not None:
-                break
-            if attempt < MAX_PATH_PROMPT_ATTEMPTS:
-                console.print("[yellow]Try again or press Enter to skip.[/yellow]")
-            else:
-                console.print("[red]Could not resolve a valid config path.[/red]")
-                return False
+        config_path = _prompt_for_config_path_with_retry(console)
     if config_path is None:
         return False
     try:
         summary = sync_claude_desktop_config(
-            project_root, python_executable, config_path,
+            project_root,
+            python_executable,
+            config_path,
+            console=console,
         )
-    except (OSError, json.JSONDecodeError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         if console is not None:
             console.print(f"[red]Failed to update Claude Desktop config:[/red] {exc}")
         return False
     if console is not None:
-        console.print("[green]OK[/green] Claude Desktop config updated")
-        console.print(f"[dim]  Config : {summary['config_path']}[/dim]")
-        console.print(f"[dim]  Server : {summary['server_name']}[/dim]")
-        console.print(f"[dim]  Python : {summary['command']}[/dim]")
-        console.print(f"[dim]  Script : {summary['server_script']}[/dim]")
-        console.print(f"[dim]  cwd    : {summary['cwd']}[/dim]")
+        console.print("[green]OK[/green] MCP paths updated for this project folder")
+        console.print(f"[dim]  Claude config : {summary['config_path']}[/dim]")
+        console.print(f"[dim]  Project MCP   : {summary['mcp_json_path']}[/dim]")
+        console.print(f"[dim]  Server        : {summary['server_name']}[/dim]")
+        console.print(f"[dim]  Python        : {summary['command']}[/dim]")
+        console.print(f"[dim]  Script        : {summary['server_script']}[/dim]")
+        console.print(f"[dim]  cwd           : {summary['cwd']}[/dim]")
         console.print(
             "[dim]  Restart Claude Desktop if it was already open.[/dim]"
         )

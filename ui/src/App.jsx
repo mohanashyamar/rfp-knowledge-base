@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
+import PropTypes from 'prop-types'
 import { InferenceStackProvider, useInferenceStack } from './context/InferenceStackContext'
 import { SETTINGS_NAV_EVENT } from './pages/settings/settings-navigation'
 import { TestingModeShell } from './pages/layout/TestingModeShell'
@@ -48,6 +49,18 @@ function TabBar({ tabs, tab, onTabClick, cloudActive }) {
   )
 }
 
+TabBar.propTypes = {
+  tabs: PropTypes.arrayOf(
+    PropTypes.shape({
+      id: PropTypes.string.isRequired,
+      label: PropTypes.string.isRequired,
+    }).isRequired,
+  ).isRequired,
+  tab: PropTypes.string.isRequired,
+  onTabClick: PropTypes.func.isRequired,
+  cloudActive: PropTypes.bool.isRequired,
+}
+
 function AppContent() {
   const { isCloudStack, loading, cfg } = useInferenceStack()
   const [tab, setTab] = useState('settings')
@@ -58,8 +71,8 @@ function AppContent() {
       userPickedTab.current = true
       setTab('settings')
     }
-    window.addEventListener(SETTINGS_NAV_EVENT, onNav)
-    return () => window.removeEventListener(SETTINGS_NAV_EVENT, onNav)
+    globalThis.addEventListener(SETTINGS_NAV_EVENT, onNav)
+    return () => globalThis.removeEventListener(SETTINGS_NAV_EVENT, onNav)
   }, [])
 
   useEffect(() => {

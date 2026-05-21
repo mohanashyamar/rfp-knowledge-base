@@ -22,3 +22,7 @@ Setup also creates `.env` with paths like `models/bge-base-en-v1.5` and sets `HF
 ## Another machine
 
 Clone the repo, run `python app.py setup` again — models download locally; they are not pulled from Git.
+
+## Moved folder or new drive
+
+Run `python app.py claude-config` or `python app.py start` from the new location, then restart Claude Desktop. See [docs/SETUP.md](../docs/SETUP.md).
