@@ -69,7 +69,7 @@ export function activeStackSummary(cfg) {
   return `${cfg.EMBEDDING_MODEL || '—'} · ${cfg.RERANKER_MODEL || '—'} · ${variant}`
 }
 
-const CLOUD_LLM_PROVIDERS = ['openai', 'anthropic', 'groq', 'gemini']
+const CLOUD_LLM_PROVIDERS = new Set(['openai', 'anthropic', 'groq', 'gemini'])
 
 function clearCloudLlmFields(cfg) {
   return {
@@ -87,7 +87,7 @@ export function applyLocalStackPreset(prev) {
     ...prev,
     CLOUD_INFERENCE_ENABLED: 'false',
   })
-  if (CLOUD_LLM_PROVIDERS.includes((prev.LLM_PROVIDER || '').toLowerCase())) {
+  if (CLOUD_LLM_PROVIDERS.has((prev.LLM_PROVIDER || '').toLowerCase())) {
     return clearCloudLlmFields(next)
   }
   return next
@@ -106,7 +106,7 @@ export function applyCloudTestingPreset(prev) {
     GEMINI_RERANK_MODEL: prev.GEMINI_RERANK_MODEL || 'gemini-1.5-flash',
     EMBEDDING_MODEL: prev.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-2',
     RERANKER_MODEL: prev.GEMINI_RERANK_MODEL || 'gemini-1.5-flash',
-    LLM_PROVIDER: CLOUD_LLM_PROVIDERS.includes((prev.LLM_PROVIDER || '').toLowerCase())
+    LLM_PROVIDER: CLOUD_LLM_PROVIDERS.has((prev.LLM_PROVIDER || '').toLowerCase())
       ? prev.LLM_PROVIDER
       : '',
   }
