@@ -6,15 +6,18 @@ from core.inference import hf_offline
 
 
 class HfOfflineTestCase(unittest.TestCase):
-    def setUp(self) -> None:
+    _HF_ENV_KEYS = ("HF_OFFLINE", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+
+    def _reset_hf_offline_state(self) -> None:
         hf_offline._CONFIGURED = False
-        for key in ("HF_OFFLINE", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
+        for key in self._HF_ENV_KEYS:
             os.environ.pop(key, None)
 
+    def setUp(self) -> None:
+        self._reset_hf_offline_state()
+
     def tearDown(self) -> None:
-        hf_offline._CONFIGURED = False
-        for key in ("HF_OFFLINE", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
-            os.environ.pop(key, None)
+        self._reset_hf_offline_state()
 
     def test_configure_hf_offline_sets_env_when_enabled(self) -> None:
         with patch.object(hf_offline, "is_hf_offline", return_value=True):

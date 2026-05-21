@@ -134,28 +134,27 @@ class Qwen3EmbeddingFunction(EmbeddingFunction):
             self._provider = "local"
         self._is_query = is_query
 
-    def __call__(self, input: Documents) -> Embeddings:
+    def _embed_cloud(self, input: Documents) -> Embeddings:
+        from core.inference.cloud_gate import cloud_provider_error, is_cloud_inference_enabled
         if self._provider == "tir":
             from core.embeddings import tir as tir_embeddings
-            from core.inference.cloud_gate import cloud_provider_error, is_cloud_inference_enabled
             try:
                 return tir_embeddings.embed_tir(list(input), self._is_query)
-            except Exception as e:
+            except Exception as exc:
                 if is_cloud_inference_enabled():
-                    raise cloud_provider_error("TIR embedding", e) from e
+                    raise cloud_provider_error("TIR embedding", exc) from exc
                 raise
-        elif self._provider == "gemini":
-            from core.embeddings import gemini as gemini_embeddings
-            from core.inference.cloud_gate import cloud_provider_error, is_cloud_inference_enabled
-            try:
-                return gemini_embeddings.embed_gemini(
-                    list(input), self._is_query, self._gemini_model,
-                )
-            except Exception as e:
-                if is_cloud_inference_enabled():
-                    raise cloud_provider_error("Gemini embedding", e) from e
-                raise
+        from core.embeddings import gemini as gemini_embeddings
+        try:
+            return gemini_embeddings.embed_gemini(
+                list(input), self._is_query, self._gemini_model,
+            )
+        except Exception as exc:
+            if is_cloud_inference_enabled():
+                raise cloud_provider_error("Gemini embedding", exc) from exc
+            raise
 
+    def _embed_local(self, input: Documents) -> Embeddings:
         texts = list(input)
         embed_family = _resolve_local_embedding_family(self._model_name)
         if self._is_query:
@@ -173,6 +172,11 @@ class Qwen3EmbeddingFunction(EmbeddingFunction):
         else:
             vecs = self._model.encode(texts, normalize_embeddings=True)
         return vecs.tolist()
+
+    def __call__(self, input: Documents) -> Embeddings:
+        if self._provider in ("tir", "gemini"):
+            return self._embed_cloud(input)
+        return self._embed_local(input)
 
     def get_embedding_dimension(self) -> int:
         vectors = self([_DIMENSION_PROBE_TEXT])
@@ -360,7 +364,7 @@ class VectorStoreManager:
                 log.info(f"[vectorstore] Local embedding model loaded (family={fam}).")
             else:
                 shared_st_model = None
-                log.info(f"[vectorstore] TIR endpoint configured — skipping local model load")
+                log.info("[vectorstore] TIR endpoint configured — skipping local model load")
 
             provider_override = provider
             self._embed_fn_doc   = Qwen3EmbeddingFunction(
@@ -433,9 +437,9 @@ class VectorStoreManager:
             if bm25_path.exists():
                 with open(bm25_path, "rb") as f:
                     self._bm25_payload = pickle.load(f)
-                log.info(f"[vectorstore] Loaded BM25 sparse index.")
+                log.info("[vectorstore] Loaded BM25 sparse index.")
             else:
-                log.info(f"[vectorstore] BM25 index not found. Will work without sparse search.")
+                log.info("[vectorstore] BM25 index not found. Will work without sparse search.")
                 
             # Cache source file list at load time so status() doesn't need to
             # pull every metadata record on each call.
@@ -479,15 +483,15 @@ class VectorStoreManager:
         """Isolated db query wrapper for cleaner exception handling."""
         # Embed queries with the retrieval instruction before passing to ChromaDB.
         query_embeddings = self._embed_fn_query(query_texts)
-        kwargs = dict(
-            query_embeddings=query_embeddings,
-            n_results=n_results,
+        kwargs: dict = {
+            "query_embeddings": query_embeddings,
+            "n_results": n_results,
             # NOTE:
             # Some Chroma versions reject "ids" in query(include=...).
             # IDs are optional for our retrieval flow because dedupe can fallback
             # to content-hash keys when IDs are unavailable.
-            include=["documents", "metadatas", "distances"],
-        )
+            "include": ["documents", "metadatas", "distances"],
+        }
         if where:
             kwargs["where"] = where
         try:

@@ -116,27 +116,22 @@ def assert_cloud_retrieval_configured() -> None:
         )
 
 
-def validate_config_stack(merged: dict[str, str]) -> None:
-    """Validate a full or partial config dict against hard stack rules."""
-    cloud_on = _parse_bool(merged.get("CLOUD_INFERENCE_ENABLED"))
-    llm_provider = _normalize_provider(merged.get("LLM_PROVIDER"))
-    llm_base = str(merged.get("LLM_BASE_URL", "") or "").strip()
-    if llm_provider:
-        assert_llm_provider_allowed(llm_provider, llm_base, cloud_enabled=cloud_on)
-    if not cloud_on:
-        if _normalize_provider(merged.get("EMBEDDING_PROVIDER")) not in ("", "local"):
-            raise InferenceStackError(
-                "EMBEDDING_PROVIDER must be 'local' when cloud inference is disabled."
-            )
-        if _normalize_provider(merged.get("RERANK_PROVIDER")) not in ("", "local"):
-            raise InferenceStackError(
-                "RERANK_PROVIDER must be 'local' when cloud inference is disabled."
-            )
-        if _parse_bool(merged.get("TIR_ENABLED")):
-            raise InferenceStackError(
-                "TIR_ENABLED must be false when cloud inference is disabled."
-            )
-        return
+def _validate_local_config_stack(merged: dict[str, str]) -> None:
+    if _normalize_provider(merged.get("EMBEDDING_PROVIDER")) not in ("", "local"):
+        raise InferenceStackError(
+            "EMBEDDING_PROVIDER must be 'local' when cloud inference is disabled."
+        )
+    if _normalize_provider(merged.get("RERANK_PROVIDER")) not in ("", "local"):
+        raise InferenceStackError(
+            "RERANK_PROVIDER must be 'local' when cloud inference is disabled."
+        )
+    if _parse_bool(merged.get("TIR_ENABLED")):
+        raise InferenceStackError(
+            "TIR_ENABLED must be false when cloud inference is disabled."
+        )
+
+
+def _validate_cloud_config_stack(merged: dict[str, str]) -> None:
     embed_provider = _normalize_provider(merged.get("EMBEDDING_PROVIDER"))
     if embed_provider == "local":
         tir_ready = (
@@ -155,10 +150,23 @@ def validate_config_stack(merged: dict[str, str]) -> None:
             and str(merged.get("TIR_RERANKER_URL", "")).strip()
             and str(merged.get("TIR_API_KEY", "")).strip()
         )
-        if not tir_rerank_ready and rerank_provider == "local":
+        if not tir_rerank_ready:
             raise InferenceStackError(
                 "Cloud mode requires TIR, gemini, or jina reranking — not local."
             )
+
+
+def validate_config_stack(merged: dict[str, str]) -> None:
+    """Validate a full or partial config dict against hard stack rules."""
+    cloud_on = _parse_bool(merged.get("CLOUD_INFERENCE_ENABLED"))
+    llm_provider = _normalize_provider(merged.get("LLM_PROVIDER"))
+    llm_base = str(merged.get("LLM_BASE_URL", "") or "").strip()
+    if llm_provider:
+        assert_llm_provider_allowed(llm_provider, llm_base, cloud_enabled=cloud_on)
+    if not cloud_on:
+        _validate_local_config_stack(merged)
+        return
+    _validate_cloud_config_stack(merged)
 
 
 def normalize_local_only_env(updates: dict[str, str]) -> dict[str, str]:

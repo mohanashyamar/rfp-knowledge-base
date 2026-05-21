@@ -11,16 +11,18 @@ Run:
 """
 
 import os
+import re
 import shutil
 import asyncio
 import threading
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 import boto3
 from botocore.exceptions import ClientError
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -29,6 +31,8 @@ import requests
 # ── Configuration ──────────────────────────────────────────────────────────────
 DOWNLOADS_DIR = Path(__file__).parent / "downloads"
 DOWNLOADS_DIR.mkdir(exist_ok=True)
+_INDEX_HTML = Path(__file__).parent / "index.html"
+_HF_MODEL_ID_RE = re.compile(r"^[\w.\-]+/[\w.\-]+$")
 
 app = FastAPI(title="HF → E2E Model Manager")
 
@@ -82,12 +86,20 @@ def _hf_search(query: str, token: Optional[str] = None, limit: int = 30) -> list
     return resp.json()
 
 
+def _validate_hf_model_id(model_id: str) -> str:
+    cleaned = model_id.strip()
+    if not _HF_MODEL_ID_RE.fullmatch(cleaned):
+        raise HTTPException(status_code=400, detail="Invalid HuggingFace model_id format.")
+    return cleaned
+
+
 def _hf_model_info(model_id: str, token: Optional[str] = None) -> dict:
+    safe_id = quote(_validate_hf_model_id(model_id), safe="")
     headers = {}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     resp = requests.get(
-        f"https://huggingface.co/api/models/{model_id}",
+        f"https://huggingface.co/api/models/{safe_id}",
         headers=headers,
         timeout=15,
     )
@@ -182,10 +194,9 @@ def _upload_to_e2e(job_id: str, local_dir: str, _model_id: str,
 
 
 # ── API Routes ─────────────────────────────────────────────────────────────────
-@app.get("/", response_class=HTMLResponse)
+@app.get("/")
 async def root():
-    html = (Path(__file__).parent / "index.html").read_text(encoding="utf-8")
-    return HTMLResponse(html)
+    return FileResponse(_INDEX_HTML, media_type="text/html")
 
 
 @app.get("/api/search", responses={502: {"description": "HuggingFace API error"}})

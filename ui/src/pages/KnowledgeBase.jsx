@@ -234,7 +234,7 @@ export default function KnowledgeBase() {
 
   // ── Derived state ─────────────────────────────────────────────────────────
 
-  const uniqueExts     = [...new Set(files.map(f => f.ext))].sort()
+  const uniqueExts     = [...new Set(files.map(f => f.ext))].sort((a, b) => a.localeCompare(b))
   const filteredFiles  = selectedFmts.size === 0 ? files : files.filter(f => selectedFmts.has(f.ext))
   const pendingCount   = filteredFiles.filter(f => f.status === 'pending').length
   const indexedCount   = filteredFiles.filter(f => f.status === 'indexed').length

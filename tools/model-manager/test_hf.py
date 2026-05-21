@@ -10,7 +10,7 @@ def test_hf():
     resp2 = requests.get("https://huggingface.co/api/models", params={"limit": 5, "sort": "downloads", "direction": -1}, headers={"Authorization": "Bearer hf_dummy"})
     try:
         print("Dummy token:", len(resp2.json()))
-    except (ValueError, KeyError):
+    except requests.JSONDecodeError:
         print("Dummy token error:", resp2.status_code)
 
 test_hf()

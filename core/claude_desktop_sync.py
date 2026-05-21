@@ -21,6 +21,44 @@ STORED_CONFIG_HINT = ".claude_desktop_path"
 MAX_PATH_PROMPT_ATTEMPTS = 3
 
 
+def _allowed_config_roots() -> list[Path]:
+    roots = [Path.home().resolve()]
+    for key in ("APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"):
+        value = os.environ.get(key, "")
+        if value:
+            roots.append(Path(value).resolve())
+    return roots
+
+
+def _is_under_allowed_roots(resolved: Path) -> bool:
+    for root in _allowed_config_roots():
+        try:
+            if resolved == root or root in resolved.parents:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _validate_claude_config_target(path: Path) -> Path:
+    """Resolve and reject paths outside trusted user config locations."""
+    if ".." in path.parts:
+        raise ValueError(f"Invalid config path (path traversal): {path}")
+    resolved = path.resolve()
+    if resolved.name != CLAUDE_CONFIG_FILENAME:
+        raise ValueError(f"Config file must be named {CLAUDE_CONFIG_FILENAME}")
+    if not _is_under_allowed_roots(resolved):
+        raise ValueError(f"Config path must be under user profile or app data: {resolved}")
+    return resolved
+
+
+def _safe_path_string_for_compare(value: str) -> str:
+    text = value.strip()
+    if not text or "\0" in text or ".." in Path(text).parts:
+        return ""
+    return _normalize_path_for_compare(text)
+
+
 def normalize_user_path(raw: str) -> Path:
     """Accept paths with optional surrounding quotes and env vars (~, %APPDATA%)."""
     text = raw.strip()
@@ -115,9 +153,12 @@ def _path_from_user_input(raw: str) -> Path | None:
     path = normalize_user_path(raw)
     if path.is_dir():
         path = path / CLAUDE_CONFIG_FILENAME
-    if path.suffix.lower() != ".json":
+    elif path.suffix.lower() != ".json":
         path = path / CLAUDE_CONFIG_FILENAME
-    return path.resolve()
+    try:
+        return _validate_claude_config_target(path)
+    except ValueError:
+        return None
 
 
 def _normalize_path_for_compare(value: str) -> str:
@@ -148,7 +189,7 @@ def is_mcp_entry_stale(
         old_cwd = _normalize_path_for_compare(str(existing_entry.get("cwd", "")))
         old_args = existing_entry.get("args") or []
         old_script = (
-            _normalize_path_for_compare(str(old_args[0]))
+            _safe_path_string_for_compare(str(old_args[0]))
             if isinstance(old_args, list) and old_args
             else ""
         )
@@ -204,13 +245,15 @@ def load_claude_config(config_path: Path) -> dict[str, Any]:
 
 
 def save_claude_config(config_path: Path, data: dict[str, Any]) -> None:
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    trusted = _validate_claude_config_target(config_path)
+    trusted.parent.mkdir(parents=True, exist_ok=True)
+    trusted.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
 def save_config_hint(project_root: Path, config_path: Path) -> None:
+    trusted = _validate_claude_config_target(config_path)
     hint_file = project_root / STORED_CONFIG_HINT
-    hint_file.write_text(str(config_path.resolve()) + "\n", encoding="utf-8")
+    hint_file.write_text(str(trusted) + "\n", encoding="utf-8")
 
 
 def sync_claude_desktop_config(

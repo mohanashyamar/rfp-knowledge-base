@@ -90,6 +90,25 @@ def _passes_confidence_gate(ranked: list, threshold: float) -> bool:
     return False
 
 
+def _classify_retrieval_status(
+    ranked: list,
+    diagnostics,
+    threshold: float,
+) -> tuple[str, str, float]:
+    top_score = ranked[0].rerank_score if ranked else 0.0
+    if diagnostics.variant_failures >= diagnostics.variant_count and diagnostics.variant_count > 0:
+        return "retrieval_error", "All query variants failed during retrieval.", top_score
+    if not ranked:
+        return "no_match", "No relevant content found in knowledge base.", top_score
+    if not _passes_confidence_gate(ranked, threshold):
+        return (
+            "no_match",
+            f"Top relevance score below threshold ({top_score:.3f} < {threshold:.3f}).",
+            top_score,
+        )
+    return "ok", "Retrieved relevant content.", top_score
+
+
 def execute_retrieval(
     *,
     query: str,
@@ -144,19 +163,7 @@ def execute_retrieval(
     )
     rerank_ms = (time.perf_counter() - rerank_start) * 1000
 
-    top_score = ranked[0].rerank_score if ranked else 0.0
-    if diagnostics.variant_failures >= diagnostics.variant_count and diagnostics.variant_count > 0:
-        status = "retrieval_error"
-        message = "All query variants failed during retrieval."
-    elif not ranked:
-        status = "no_match"
-        message = "No relevant content found in knowledge base."
-    elif not _passes_confidence_gate(ranked, threshold):
-        status = "no_match"
-        message = f"Top relevance score below threshold ({top_score:.3f} < {threshold:.3f})."
-    else:
-        status = "ok"
-        message = "Retrieved relevant content."
+    status, message, top_score = _classify_retrieval_status(ranked, diagnostics, threshold)
 
     if status != "ok" and config.RETRIEVAL_ENABLE_RESCUE:
         rescue_mode = config.RETRIEVAL_RESCUE_VARIANT_MODE
@@ -191,18 +198,15 @@ def execute_retrieval(
         ranked = rescue_ranked
         top_score = ranked[0].rerank_score if ranked else 0.0
 
-        if diagnostics.variant_failures >= diagnostics.variant_count and diagnostics.variant_count > 0:
-            status = "retrieval_error"
-            message = "Retrieval failed in both fast and rescue paths."
-        elif not ranked:
-            status = "no_match"
-            message = "No relevant content found after rescue retrieval."
-        elif not _passes_confidence_gate(ranked, threshold):
-            status = "no_match"
-            message = f"Rescue retrieval still below confidence threshold ({top_score:.3f})."
-        else:
-            status = "ok"
+        status, message, top_score = _classify_retrieval_status(ranked, diagnostics, threshold)
+        if status == "ok":
             message = "Retrieved relevant content using rescue retrieval."
+        elif status == "retrieval_error":
+            message = "Retrieval failed in both fast and rescue paths."
+        elif status == "no_match" and ranked:
+            message = f"Rescue retrieval still below confidence threshold ({top_score:.3f})."
+        elif status == "no_match":
+            message = "No relevant content found after rescue retrieval."
 
     if status == "no_match":
         _log_no_match_forensics(

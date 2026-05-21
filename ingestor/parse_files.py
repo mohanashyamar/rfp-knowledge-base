@@ -33,14 +33,15 @@ _md_converter = MarkItDown()
 _RERANK_TEXT_MAX_CHARS = 1500
 _EMPTY_CELL_VALUES = frozenset({"", "nan", "None", "NaN"})
 
+_EXT_XLSX = ".xlsx"
 SUPPORTED_EXTENSIONS = {
-    ".pdf", ".docx", ".doc", ".xlsx", ".xls",
+    ".pdf", ".docx", ".doc", _EXT_XLSX, ".xls",
     ".pptx", ".ppt", ".txt", ".csv", ".md",
     ".html", ".htm", ".xml",
 }
 
-_TABULAR_EXTENSIONS = {".csv", ".xlsx", ".xls"}
-_EXCEL_EXTENSIONS = {".xlsx", ".xls"}
+_TABULAR_EXTENSIONS = {".csv", _EXT_XLSX, ".xls"}
+_EXCEL_EXTENSIONS = {_EXT_XLSX, ".xls"}
 
 
 # ── Tabular helpers ────────────────────────────────────────────────────────────
@@ -101,7 +102,7 @@ def _normalize_tabular_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     df = df.dropna(axis=1, how="all")
     df = df.fillna("")
     df = df[~df.apply(
-        lambda r: len(set(str(v).strip() for v in r if str(v).strip())) <= 1,
+        lambda r: len({str(v).strip() for v in r if str(v).strip()}) <= 1,
         axis=1,
     )]
     return df
@@ -163,18 +164,15 @@ def _one_line_sheet_context(filename: str, sheet_name: str) -> str:
     return f"Context: {filename} | Sheet: {sheet_name}"
 
 
-def _row_to_rerank_text(
-    sheet_name: str,
-    headers: list[str],
-    row: pd.Series,
-    anchor_header: str | None = None,
-) -> str:
-    """Compact passage for cross-encoder (512-token joint limit with query)."""
-    lines: list[str] = [f"Sheet: {sheet_name}"]
-    if anchor_header and anchor_header in headers:
-        anchor_val = str(row[anchor_header]).strip()
-        if not _cell_is_empty(anchor_val):
-            lines.append(f"ID: {anchor_val}")
+def _append_anchor_line(lines: list[str], headers: list[str], row: pd.Series, anchor_header: str | None) -> None:
+    if not anchor_header or anchor_header not in headers:
+        return
+    anchor_val = str(row[anchor_header]).strip()
+    if not _cell_is_empty(anchor_val):
+        lines.append(f"ID: {anchor_val}")
+
+
+def _append_qa_lines(lines: list[str], headers: list[str], row: pd.Series) -> None:
     if "Question" in headers:
         q_val = str(row["Question"]).strip()
         if not _cell_is_empty(q_val):
@@ -183,16 +181,37 @@ def _row_to_rerank_text(
         a_val = str(row["Answer"]).strip()
         if not _cell_is_empty(a_val):
             lines.append(f"Answer: {a_val[:800]}")
+
+
+def _append_generic_row_lines(
+    lines: list[str],
+    headers: list[str],
+    row: pd.Series,
+    anchor_header: str | None,
+) -> None:
+    for h, v in zip(headers, row):
+        if anchor_header and h == anchor_header:
+            continue
+        v_str = str(v).strip()
+        if _cell_is_empty(v_str) or not h.strip():
+            continue
+        if len(v_str) > 300:
+            v_str = v_str[:300] + "..."
+        lines.append(f"{h}: {v_str}")
+
+
+def _row_to_rerank_text(
+    sheet_name: str,
+    headers: list[str],
+    row: pd.Series,
+    anchor_header: str | None = None,
+) -> str:
+    """Compact passage for cross-encoder (512-token joint limit with query)."""
+    lines: list[str] = [f"Sheet: {sheet_name}"]
+    _append_anchor_line(lines, headers, row, anchor_header)
+    _append_qa_lines(lines, headers, row)
     if len(lines) <= 2 and "Question" not in headers:
-        for h, v in zip(headers, row):
-            if anchor_header and h == anchor_header:
-                continue
-            v_str = str(v).strip()
-            if _cell_is_empty(v_str) or not h.strip():
-                continue
-            if len(v_str) > 300:
-                v_str = v_str[:300] + "..."
-            lines.append(f"{h}: {v_str}")
+        _append_generic_row_lines(lines, headers, row, anchor_header)
     text = "\n".join(lines)
     if len(text) > _RERANK_TEXT_MAX_CHARS:
         return text[:_RERANK_TEXT_MAX_CHARS] + "..."
@@ -284,7 +303,7 @@ def _read_xlsx_frames_flatten_merges(filepath: str) -> dict[str, pd.DataFrame]:
     from openpyxl import load_workbook
     wb = load_workbook(filepath, data_only=True)
     for ws in wb.worksheets:
-        for mr in list(ws.merged_cells.ranges):
+        for mr in ws.merged_cells.ranges:
             val = ws.cell(row=mr.min_row, column=mr.min_col).value
             rng = str(mr)
             ws.unmerge_cells(rng)
@@ -304,9 +323,9 @@ def _read_xlsx_frames_flatten_merges(filepath: str) -> dict[str, pd.DataFrame]:
 
 
 def _load_excel_sheet_frames(filepath: str, ext: str) -> dict[str, pd.DataFrame] | None:
-    flatten = config.INGEST_EXCEL_FLATTEN_MERGES and ext == ".xlsx"
+    flatten = config.INGEST_EXCEL_FLATTEN_MERGES and ext == _EXT_XLSX
     try:
-        if ext == ".xlsx" and flatten:
+        if ext == _EXT_XLSX and flatten:
             return _read_xlsx_frames_flatten_merges(filepath)
         xl = pd.ExcelFile(filepath)
         out: dict[str, pd.DataFrame] = {}

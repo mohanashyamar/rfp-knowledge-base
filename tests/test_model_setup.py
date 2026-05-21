@@ -55,6 +55,7 @@ class TestBootstrapEnvFile(unittest.TestCase):
             )
             class _Console:
                 def print(self, *_args, **_kwargs) -> None:
+                    """No-op Rich console stub for bootstrap_env_file tests."""
                     pass
             bootstrap_env_file(root, _Console())
             text = (root / ".env").read_text(encoding="utf-8")
