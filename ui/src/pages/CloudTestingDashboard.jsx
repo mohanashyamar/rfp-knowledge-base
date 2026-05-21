@@ -1,29 +1,35 @@
 import { useState, useEffect, useCallback } from 'react'
+import PropTypes from 'prop-types'
 import { useInferenceStack } from '../context/InferenceStackContext'
 import { cloudStackLabel, activeIndexHint } from './settings/inference-stack'
-
-function StatusPill({ ok }) {
-  return (
-    <span className={`inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full ${
-      ok ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-600'
-    }`}>
-      <span className={`w-1.5 h-1.5 rounded-full ${ok ? 'bg-green-500' : 'bg-red-500'}`} />
-      {ok ? 'Ready' : 'Not ready'}
-    </span>
-  )
-}
+import { StatusPill } from '../components/StatusPill'
+import {
+  chunkCountDisplay,
+  cloudLlmStatSub,
+  cloudLlmStatValue,
+  showApiOfflineBanner,
+  showStatusPill,
+  vectorDbStatusLabel,
+} from '../utils/ui-helpers'
 
 function StatCard({ label, value, sub, ok }) {
   return (
     <div className="bg-white border border-sky-200 rounded-xl p-5">
       <div className="flex items-start justify-between">
         <p className="text-xs text-slate-500 font-medium uppercase tracking-wide">{label}</p>
-        {ok !== undefined && <StatusPill ok={ok} />}
+        {showStatusPill(ok) && <StatusPill ok={ok} />}
       </div>
       <p className="text-lg font-bold text-slate-900 mt-2">{value ?? '—'}</p>
       {sub && <p className="text-xs text-slate-400 mt-0.5">{sub}</p>}
     </div>
   )
+}
+
+StatCard.propTypes = {
+  label: PropTypes.string.isRequired,
+  value: PropTypes.oneOfType([PropTypes.string, PropTypes.number]),
+  sub: PropTypes.string,
+  ok: PropTypes.bool,
 }
 
 export default function CloudTestingDashboard({ onNavigate }) {
@@ -61,6 +67,7 @@ export default function CloudTestingDashboard({ onNavigate }) {
   const llmSet = Boolean(cfg?.LLM_PROVIDER && cfg?.LLM_MODEL)
   const stackLabel = cloudStackLabel(cfg)
   const indexHint = activeIndexHint(cfg)
+  const chunkOk = dbOk && (status?.chunk_count ?? 0) > 0
 
   return (
     <div className="space-y-6">
@@ -70,6 +77,7 @@ export default function CloudTestingDashboard({ onNavigate }) {
           type="button"
           onClick={load}
           disabled={loading}
+          aria-label="Refresh cloud testing status"
           className="text-xs text-sky-600 hover:text-sky-800 disabled:opacity-40 flex items-center gap-1"
         >
           Refresh
@@ -84,17 +92,17 @@ export default function CloudTestingDashboard({ onNavigate }) {
 
       <div className="grid grid-cols-2 gap-4">
         <StatCard label="API Server" value={health?.status ?? 'offline'} ok={apiOk} />
-        <StatCard label="Cloud index" value={dbOk ? 'ready' : 'not ready'} ok={dbOk} sub={indexHint} />
+        <StatCard label="Cloud index" value={vectorDbStatusLabel(dbOk)} ok={dbOk} sub={indexHint} />
         <StatCard
           label="Chunks (active index)"
-          value={status?.chunk_count != null ? status.chunk_count.toLocaleString() : '—'}
+          value={chunkCountDisplay(status?.chunk_count)}
           sub="re-ingest after stack switch"
-          ok={dbOk && (status?.chunk_count ?? 0) > 0}
+          ok={chunkOk}
         />
         <StatCard
           label="Answer generation"
-          value={llmSet ? `${cfg.LLM_PROVIDER} / ${cfg.LLM_MODEL}` : 'Retrieval only'}
-          sub={llmSet ? 'Cloud LLM configured' : 'Set provider in Settings'}
+          value={cloudLlmStatValue(llmSet, cfg?.LLM_PROVIDER, cfg?.LLM_MODEL)}
+          sub={cloudLlmStatSub(llmSet)}
           ok={llmSet}
         />
       </div>
@@ -129,14 +137,20 @@ export default function CloudTestingDashboard({ onNavigate }) {
         </button>
       </div>
 
-      {!loading && !apiOk && (
+      {showApiOfflineBanner(loading, apiOk) && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-5 text-sm text-amber-800">
           <p className="font-semibold mb-1">API server is not running</p>
           <p className="text-xs">
-            Run <code className="font-mono bg-amber-100 px-1 rounded">python app.py start</code> from the project root.
+            Run <code className="font-mono bg-amber-100 px-1 rounded">python app.py start</code>
+            {' '}
+            from the project root.
           </p>
         </div>
       )}
     </div>
   )
+}
+
+CloudTestingDashboard.propTypes = {
+  onNavigate: PropTypes.func.isRequired,
 }

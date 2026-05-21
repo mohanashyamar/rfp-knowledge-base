@@ -151,9 +151,7 @@ def resolve_config_file_path(
 
 def _path_from_user_input(raw: str) -> Path | None:
     path = normalize_user_path(raw)
-    if path.is_dir():
-        path = path / CLAUDE_CONFIG_FILENAME
-    elif path.suffix.lower() != ".json":
+    if path.is_dir() or path.suffix.lower() != ".json":
         path = path / CLAUDE_CONFIG_FILENAME
     try:
         return _validate_claude_config_target(path)
@@ -244,10 +242,17 @@ def load_claude_config(config_path: Path) -> dict[str, Any]:
     return data
 
 
+def _write_claude_config_json(destination: Path, data: dict[str, Any]) -> None:
+    """Write only to a path already validated by _validate_claude_config_target."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, indent=2) + "\n"
+    with destination.open("w", encoding="utf-8") as handle:
+        handle.write(payload)
+
+
 def save_claude_config(config_path: Path, data: dict[str, Any]) -> None:
-    trusted = _validate_claude_config_target(config_path)
-    trusted.parent.mkdir(parents=True, exist_ok=True)
-    trusted.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    destination = _validate_claude_config_target(config_path)
+    _write_claude_config_json(destination, data)
 
 
 def save_config_hint(project_root: Path, config_path: Path) -> None:

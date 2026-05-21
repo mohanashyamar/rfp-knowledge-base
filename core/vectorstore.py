@@ -338,6 +338,98 @@ class VectorStoreManager:
     def is_ready(self) -> bool:
         return self._models_loaded and self._collection is not None
 
+    def _prepare_shared_embedding_model(self, provider: str) -> object | None:
+        if provider == "gemini":
+            if not config.GEMINI_API_KEY:
+                raise RuntimeError("GEMINI_API_KEY is required when EMBEDDING_PROVIDER=gemini.")
+            log.info("[vectorstore] Gemini embedding configured (cloud-only, no local weights)")
+            return None
+        if provider == "local":
+            from sentence_transformers import SentenceTransformer
+            shared_st_model = SentenceTransformer(
+                config.EMBEDDING_MODEL, trust_remote_code=True, **hf_model_kwargs(),
+            )
+            fam = _resolve_local_embedding_family(config.EMBEDDING_MODEL)
+            log.info("[vectorstore] Local embedding model loaded (family=%s).", fam)
+            return shared_st_model
+        log.info("[vectorstore] TIR endpoint configured — skipping local model load")
+        return None
+
+    def _open_or_create_collection(self, client) -> None:
+        try:
+            self._collection = client.get_collection(
+                name=config.active_collection_name(),
+                embedding_function=self._embed_fn_doc,
+            )
+            log.info(
+                "[vectorstore] Found existing collection with %s chunks",
+                self._collection.count(),
+            )
+        except (chromadb.errors.NotFoundError, ValueError):
+            log.info(
+                "[vectorstore] Creating new empty collection '%s'",
+                config.active_collection_name(),
+            )
+            self._collection = client.create_collection(
+                name=config.active_collection_name(),
+                embedding_function=self._embed_fn_doc,
+            )
+
+    def _validate_collection_dimensions(self, selected_model: str) -> bool:
+        count = self._collection.count()
+        if count <= 0:
+            return True
+        probe_row = self._collection.get(limit=1, include=["embeddings"])
+        stored_embeddings = probe_row.get("embeddings") or []
+        if len(stored_embeddings) == 0 or len(stored_embeddings[0]) == 0:
+            return True
+        stored_dimension = len(stored_embeddings[0])
+        active_dimension = self._embed_fn_query.get_embedding_dimension()
+        if stored_dimension == active_dimension:
+            return True
+        self._dimension_mismatch_message = (
+            "Embedding dimension mismatch detected. "
+            f"Collection '{config.active_collection_name()}' expects dimension {stored_dimension}, "
+            f"but active embedding model '{selected_model}' produces dimension {active_dimension}. "
+            "Rebuild/re-ingest the vector collection after switching embedding model/provider."
+        )
+        log.error("[vectorstore] %s", self._dimension_mismatch_message)
+        self._models_loaded = False
+        return False
+
+    def _warn_hnsw_space_metadata(self) -> None:
+        try:
+            coll_meta = dict(self._collection.metadata or {})
+        except (chromadb.errors.NotFoundError, AttributeError, ValueError):
+            coll_meta = {}
+        space = coll_meta.get("hnsw:space")
+        has_space = space is not None and str(space).strip() != ""
+        if has_space and str(space) != "cosine":
+            log.warning(
+                "[vectorstore] Collection hnsw:space is '%s', not cosine — "
+                "similarity_from_chroma_cosine_distance may not match retrieval metric.",
+                space,
+            )
+        elif not has_space:
+            log.warning(
+                "[vectorstore] Collection metadata has no hnsw:space — "
+                "assuming cosine for dense similarity conversion.",
+            )
+
+    def _load_bm25_and_source_cache(self) -> None:
+        bm25_path = config.active_vector_db_path() / "bm25_index.pkl"
+        if bm25_path.exists():
+            with open(bm25_path, "rb") as f:
+                self._bm25_payload = pickle.load(f)
+            log.info("[vectorstore] Loaded BM25 sparse index.")
+        else:
+            log.info("[vectorstore] BM25 index not found. Will work without sparse search.")
+        try:
+            all_meta = self._collection.get(include=["metadatas"])
+            self._source_files = sorted({m.get("source", "Unknown") for m in all_meta["metadatas"]})
+        except (chromadb.errors.NotFoundError, ValueError, KeyError):
+            self._source_files = []
+
     def load(self) -> bool:
         t0 = time.perf_counter()
         from core.inference.cloud_gate import assert_cloud_retrieval_configured, is_cloud_inference_enabled
@@ -350,105 +442,25 @@ class VectorStoreManager:
         log.info(f"[vectorstore] Loading embedding model: {selected_model}")
 
         try:
-            if provider == "gemini":
-                if not config.GEMINI_API_KEY:
-                    raise RuntimeError("GEMINI_API_KEY is required when EMBEDDING_PROVIDER=gemini.")
-                shared_st_model = None
-                log.info("[vectorstore] Gemini embedding configured (cloud-only, no local weights)")
-            elif provider == "local":
-                from sentence_transformers import SentenceTransformer
-                shared_st_model = SentenceTransformer(
-                    config.EMBEDDING_MODEL, trust_remote_code=True, **hf_model_kwargs(),
-                )
-                fam = _resolve_local_embedding_family(config.EMBEDDING_MODEL)
-                log.info(f"[vectorstore] Local embedding model loaded (family={fam}).")
-            else:
-                shared_st_model = None
-                log.info("[vectorstore] TIR endpoint configured — skipping local model load")
-
-            provider_override = provider
-            self._embed_fn_doc   = Qwen3EmbeddingFunction(
+            shared_st_model = self._prepare_shared_embedding_model(provider)
+            self._embed_fn_doc = Qwen3EmbeddingFunction(
                 config.EMBEDDING_MODEL,
                 is_query=False,
                 shared_model=shared_st_model,
-                provider_override=provider_override,
+                provider_override=provider,
             )
             self._embed_fn_query = Qwen3EmbeddingFunction(
                 config.EMBEDDING_MODEL,
                 is_query=True,
                 shared_model=shared_st_model,
-                provider_override=provider_override,
+                provider_override=provider,
             )
-
             client = chromadb.PersistentClient(path=str(config.active_vector_db_path()))
-
-            # Try to get existing collection, create empty one if it doesn't exist
-            try:
-                self._collection = client.get_collection(
-                    name=config.active_collection_name(),
-                    embedding_function=self._embed_fn_doc,
-                )
-                log.info(f"[vectorstore] Found existing collection with {self._collection.count()} chunks")
-            except (chromadb.errors.NotFoundError, ValueError):
-                # Collection doesn't exist, create an empty one
-                log.info(f"[vectorstore] Creating new empty collection '{config.active_collection_name()}'")
-                self._collection = client.create_collection(
-                    name=config.active_collection_name(),
-                    embedding_function=self._embed_fn_doc,
-                )
-            count = self._collection.count()
-            if count > 0:
-                probe_row = self._collection.get(limit=1, include=["embeddings"])
-                stored_embeddings = probe_row.get("embeddings")
-                if stored_embeddings is None:
-                    stored_embeddings = []
-                if len(stored_embeddings) > 0 and len(stored_embeddings[0]) > 0:
-                    stored_dimension = len(stored_embeddings[0])
-                    active_dimension = self._embed_fn_query.get_embedding_dimension()
-                    if stored_dimension != active_dimension:
-                        self._dimension_mismatch_message = (
-                            "Embedding dimension mismatch detected. "
-                            f"Collection '{config.active_collection_name()}' expects dimension {stored_dimension}, "
-                            f"but active embedding model '{selected_model}' produces dimension {active_dimension}. "
-                            "Rebuild/re-ingest the vector collection after switching embedding model/provider."
-                        )
-                        log.error(f"[vectorstore] {self._dimension_mismatch_message}")
-                        self._models_loaded = False
-                        return False
-            try:
-                coll_meta = dict(self._collection.metadata or {})
-            except (chromadb.errors.NotFoundError, AttributeError, ValueError):
-                coll_meta = {}
-            space = coll_meta.get("hnsw:space")
-            has_space = space is not None and str(space).strip() != ""
-            if has_space and str(space) != "cosine":
-                log.warning(
-                    f"[vectorstore] Collection hnsw:space is '{space}', not cosine — "
-                    "similarity_from_chroma_cosine_distance may not match retrieval metric."
-                )
-            elif not has_space:
-                log.warning(
-                    "[vectorstore] Collection metadata has no hnsw:space — "
-                    "assuming cosine for dense similarity conversion."
-                )
-            
-            # Load Sparse BM25 Index (optional)
-            bm25_path = config.active_vector_db_path() / "bm25_index.pkl"
-            if bm25_path.exists():
-                with open(bm25_path, "rb") as f:
-                    self._bm25_payload = pickle.load(f)
-                log.info("[vectorstore] Loaded BM25 sparse index.")
-            else:
-                log.info("[vectorstore] BM25 index not found. Will work without sparse search.")
-                
-            # Cache source file list at load time so status() doesn't need to
-            # pull every metadata record on each call.
-            try:
-                all_meta = self._collection.get(include=["metadatas"])
-                self._source_files = sorted({m.get("source", "Unknown") for m in all_meta["metadatas"]})
-            except (chromadb.errors.NotFoundError, ValueError, KeyError):
-                self._source_files = []
-
+            self._open_or_create_collection(client)
+            if not self._validate_collection_dimensions(selected_model):
+                return False
+            self._warn_hnsw_space_metadata()
+            self._load_bm25_and_source_cache()
             self._models_loaded = True
             elapsed = time.perf_counter() - t0
             chunk_count = self._collection.count() if self._collection else 0
@@ -613,181 +625,5 @@ def status() -> KBStatus:
     return db.status()
 
 
-def expand_query_for_search(
-    query: str,
-    extra: list[str] | None = None,
-    mode: str | None = None,
-):
-    """
-    Resolve query expansion for retrieval (local heuristics when mode=smart).
-
-    Returns QueryExpansionResult from core.query_expansion.
-    """
-    from core.query_expansion import QueryExpansionResult, expand_query, legacy_full_variants
-
-    variant_mode = (mode or config.QUERY_VARIANT_MODE).strip().lower()
-    if variant_mode == "minimal":
-        original = " ".join(query.split()).strip()
-        variants = [original] if original else []
-        if extra:
-            variants.extend(extra)
-        seen: set[str] = set()
-        out: list[str] = []
-        for v in variants:
-            key = v.casefold()
-            if v and key not in seen:
-                seen.add(key)
-                out.append(v)
-        return QueryExpansionResult(
-            original=original,
-            rerank_query=original,
-            search_variants=out or [original],
-        )
-    if variant_mode == "full":
-        variants = legacy_full_variants(query)
-        if extra:
-            variants.extend(extra)
-        seen, out = set(), []
-        for v in variants:
-            key = v.casefold()
-            if v and key not in seen:
-                seen.add(key)
-                out.append(v)
-        original = " ".join(query.split()).strip()
-        return QueryExpansionResult(
-            original=original,
-            rerank_query=original,
-            search_variants=out or [original],
-        )
-    expansion = expand_query(query)
-    if extra:
-        merged = list(expansion.search_variants) + list(extra)
-        seen, out = set(), []
-        for v in merged:
-            key = v.casefold()
-            if v and key not in seen:
-                seen.add(key)
-                out.append(v)
-        return QueryExpansionResult(
-            original=expansion.original,
-            rerank_query=expansion.rerank_query,
-            search_variants=out[: config.QUERY_VARIANT_MAX],
-        )
-    return expansion
-
-
-def make_query_variants(
-    query: str,
-    extra: list[str] | None = None,
-    mode: str | None = None,
-) -> list[str]:
-    """
-    Generate search query variants for higher recall.
-
-    ``QUERY_VARIANT_MODE``: ``minimal`` | ``smart`` (local heuristics) | ``full`` (legacy).
-    """
-    return expand_query_for_search(query, extra, mode).search_variants
-
-
-def search_with_diagnostics(
-    queries: list[str], top_n: int = DEFAULT_TOP_N,
-    where: dict | None = None,
-) -> tuple[list[SearchResult], SearchDiagnostics]:
-    """
-    Multi-query vector search with deduplication.
-
-    Runs each query variant against the collection, merges and deduplicates
-    results, and returns a candidate pool sized for the re-ranker.
-
-    Args:
-        queries: One or more query strings (use make_query_variants()).
-        top_n:   Desired final result count (after re-ranking).
-                 The pool returned is top_n * RERANK_POOL_MULTIPLIER from config.
-        where:   Optional ChromaDB metadata filter, e.g.
-                 {"source": {"$eq": "rfp.pdf"}} or {"type": {"$eq": "pdf"}}.
-
-    Returns:
-        Deduplicated list of SearchResult objects, sorted by vector score.
-
-    Raises:
-        RuntimeError: If called before load() has been called successfully.
-    """
-    if not is_ready():
-        raise RuntimeError("Vector store not loaded. Call vectorstore.load() first.")
-    sync_vectorstore_if_kb_rebuilt_externally()
-    if not is_ready():
-        raise RuntimeError("Vector store not loaded after KB sync. Call vectorstore.load() first.")
-
-    fetch_n = min(config.VECTOR_FETCH_PER_QUERY, db.count())
-    pool_cap = top_n * config.RERANK_POOL_MULTIPLIER
-    seen: set[str] = set()
-    results: list[SearchResult] = []
-    variant_failures = 0
-
-    for q in queries:
-        try:
-            # 1. Dense Search (Semantic)
-            res = db.search_collection(query_texts=[q], n_results=fetch_n, where=where)
-            docs = res["documents"][0]
-            metas = res["metadatas"][0]
-            dists = res["distances"][0]
-            id_rows = (res.get("ids") or [[]])[0]
-            dense_hits = []
-            for i, doc in enumerate(docs):
-                meta = metas[i]
-                dist = dists[i]
-                cid = id_rows[i] if i < len(id_rows) else ""
-                rerank_passage = (meta.get("rerank_text") or "").strip() or doc
-                dense_hits.append(SearchResult(
-                    document=doc,
-                    source=meta.get("source", "Unknown"),
-                    doc_type=meta.get("type", "?").upper(),
-                    page=meta.get("page", "?"),
-                    vector_score=round(similarity_from_chroma_cosine_distance(dist), 4),
-                    rerank_text=rerank_passage,
-                    chunk_id=cid or "",
-                ))
-                
-            # 2. Sparse Search (Keyword)
-            sparse_hits = db.search_bm25(query=q, n_results=fetch_n)
-            if not db._bm25_payload or not db._bm25_payload.get("ids"):
-                _align_sparse_chunk_ids_from_dense(dense_hits, sparse_hits)
-
-            # 3. Hybrid Merge (weighted Reciprocal Rank Fusion)
-            fused_hits = _weighted_reciprocal_rank_fusion(
-                dense_hits,
-                sparse_hits,
-                k=config.RRF_K,
-                weight_dense=config.RRF_WEIGHT_DENSE,
-                weight_sparse=config.RRF_WEIGHT_SPARSE,
-            )
-            
-            # Deduplicate across query variants
-            for hit in fused_hits:
-                key = _result_fusion_key(hit)
-                if key not in seen:
-                    seen.add(key)
-                    results.append(hit)
-                    
-        except RuntimeError as re:
-            log.error(f"[vectorstore] Engine execution error on query '{q}': {re}")
-            variant_failures += 1
-            continue
-        except (chromadb.errors.NotFoundError, ValueError, OSError, KeyError) as e:
-            log.warning(f"[vectorstore] Query variant failed '{q}': {e}")
-            variant_failures += 1
-            continue
-
-    results.sort(key=lambda r: r.vector_score, reverse=True)
-    bounded = results[:pool_cap]
-    return bounded, SearchDiagnostics(
-        variant_count=len(queries),
-        variant_failures=variant_failures,
-        candidate_count=len(bounded),
-    )
-
-
-def search(queries: list[str], top_n: int = DEFAULT_TOP_N,
-           where: dict | None = None) -> list[SearchResult]:
-    results, _ = search_with_diagnostics(queries, top_n=top_n, where=where)
-    return results
+from core.query_variants import expand_query_for_search, make_query_variants
+from core.vectorstore_search import search, search_with_diagnostics

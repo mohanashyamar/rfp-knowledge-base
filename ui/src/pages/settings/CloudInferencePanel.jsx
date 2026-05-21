@@ -1,8 +1,33 @@
-import { Label, Input, Select } from './settings-ui'
+import PropTypes from 'prop-types'
+import { FieldLabel, SectionLabel, Input, Select } from './settings-ui'
+import { settingsFieldId } from './settings-field-id'
 import { CLOUD_INDEX_NOTE } from './inference-stack'
+import {
+  cloudPathButtonClass,
+  cloudRerankProviderAfterGeminiPath,
+  configFlagFromCheckbox,
+  geminiDemoChecked,
+  geminiModelListOrDefault,
+  geminiRerankSelectValue,
+  isGeminiRerankProvider,
+  isJinaRerankProvider,
+  tirRerankSelectValue,
+} from '../../utils/ui-helpers'
 
 const CLOUD_PATH_TIR = 'tir'
 const CLOUD_PATH_GEMINI = 'gemini'
+
+const cfgPropType = PropTypes.object.isRequired
+const setPropType = PropTypes.func.isRequired
+const setCfgPropType = PropTypes.func.isRequired
+
+const geminiStatePropType = PropTypes.shape({
+  geminiDemoEnabled: PropTypes.bool.isRequired,
+  geminiEmbeddingModels: PropTypes.arrayOf(PropTypes.string).isRequired,
+  geminiRerankModels: PropTypes.arrayOf(PropTypes.string).isRequired,
+  loadingGeminiModels: PropTypes.bool.isRequired,
+  geminiModelError: PropTypes.string.isRequired,
+})
 
 function inferCloudPath(cfg) {
   if ((cfg.TIR_ENABLED || 'false').toLowerCase() === 'true') return CLOUD_PATH_TIR
@@ -38,7 +63,7 @@ export function CloudInferencePanel({ cfg, set, setCfg, geminiState }) {
       TIR_ENABLED: 'false',
       GEMINI_ENABLE_DEMO: 'true',
       EMBEDDING_PROVIDER: 'gemini',
-      RERANK_PROVIDER: prev.RERANK_PROVIDER === 'local' ? 'gemini' : (prev.RERANK_PROVIDER || 'gemini'),
+      RERANK_PROVIDER: cloudRerankProviderAfterGeminiPath(prev.RERANK_PROVIDER),
     }))
   }
 
@@ -48,7 +73,7 @@ export function CloudInferencePanel({ cfg, set, setCfg, geminiState }) {
         <strong className="font-medium">Cloud testing stack</strong> — {CLOUD_INDEX_NOTE}
       </p>
       <div>
-        <Label>Cloud provider path</Label>
+        <SectionLabel>Cloud provider path</SectionLabel>
         <div className="flex flex-wrap gap-2 mt-1">
           <PathButton
             label="TIR (E2E Networks)"
@@ -57,7 +82,7 @@ export function CloudInferencePanel({ cfg, set, setCfg, geminiState }) {
           />
           <PathButton
             label="Gemini + Jina"
-            selected={!tirOn}
+            selected={cloudPath === CLOUD_PATH_GEMINI}
             onClick={() => handleCloudPathChange(CLOUD_PATH_GEMINI)}
           />
         </div>
@@ -80,58 +105,69 @@ export function CloudInferencePanel({ cfg, set, setCfg, geminiState }) {
   )
 }
 
+CloudInferencePanel.propTypes = {
+  cfg: cfgPropType,
+  set: setPropType,
+  setCfg: setCfgPropType,
+  geminiState: geminiStatePropType,
+}
+
 function PathButton({ label, selected, onClick }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className={`px-3 py-2 text-xs font-medium rounded-lg border ${
-        selected
-          ? 'bg-sky-600 text-white border-sky-600'
-          : 'bg-white text-slate-700 border-slate-200 hover:border-sky-300'
-      }`}
+      className={`px-3 py-2 text-xs font-medium rounded-lg border ${cloudPathButtonClass(selected)}`}
     >
       {label}
     </button>
   )
 }
 
+PathButton.propTypes = {
+  label: PropTypes.string.isRequired,
+  selected: PropTypes.bool.isRequired,
+  onClick: PropTypes.func.isRequired,
+}
+
 function TirSection({ cfg, set, useTirRerank }) {
+  const rerankProvider = (cfg.RERANK_PROVIDER || 'gemini').toLowerCase()
   return (
     <div className="space-y-4 pl-1 border-l-2 border-sky-200">
       <div>
-        <Label>TIR API key</Label>
-        <Input type="password" value={cfg.TIR_API_KEY} onChange={v => set('TIR_API_KEY', v)}
+        <FieldLabel fieldKey="TIR_API_KEY">TIR API key</FieldLabel>
+        <Input fieldKey="TIR_API_KEY" type="password" value={cfg.TIR_API_KEY} onChange={v => set('TIR_API_KEY', v)}
           placeholder="eyJhbGci…" monospace />
       </div>
       <div className="grid grid-cols-2 gap-4">
         <div>
-          <Label hint="embedding">Embed endpoint URL</Label>
-          <Input value={cfg.TIR_EMBED_URL} onChange={v => set('TIR_EMBED_URL', v)}
+          <FieldLabel fieldKey="TIR_EMBED_URL" hint="embedding">Embed endpoint URL</FieldLabel>
+          <Input fieldKey="TIR_EMBED_URL" value={cfg.TIR_EMBED_URL} onChange={v => set('TIR_EMBED_URL', v)}
             placeholder="https://infer…/v1" monospace />
         </div>
         <div>
-          <Label hint="reranking">Rerank endpoint URL</Label>
-          <Input value={cfg.TIR_RERANKER_URL} onChange={v => set('TIR_RERANKER_URL', v)}
+          <FieldLabel fieldKey="TIR_RERANKER_URL" hint="reranking">Rerank endpoint URL</FieldLabel>
+          <Input fieldKey="TIR_RERANKER_URL" value={cfg.TIR_RERANKER_URL} onChange={v => set('TIR_RERANKER_URL', v)}
             placeholder="https://infer…/v1" monospace />
         </div>
       </div>
       <div className="grid grid-cols-2 gap-4">
         <div>
-          <Label hint="TIR model id">Embedding model</Label>
-          <Input value={cfg.EMBEDDING_MODEL} onChange={v => set('EMBEDDING_MODEL', v)}
+          <FieldLabel fieldKey="EMBEDDING_MODEL" hint="TIR model id">Embedding model</FieldLabel>
+          <Input fieldKey="EMBEDDING_MODEL" value={cfg.EMBEDDING_MODEL} onChange={v => set('EMBEDDING_MODEL', v)}
             placeholder="Qwen/Qwen3-Embedding-0.6B" />
         </div>
         <div>
-          <Label hint="TIR model id">Reranker model</Label>
-          <Input value={cfg.RERANKER_MODEL} onChange={v => set('RERANKER_MODEL', v)}
+          <FieldLabel fieldKey="RERANKER_MODEL" hint="TIR model id">Reranker model</FieldLabel>
+          <Input fieldKey="RERANKER_MODEL" value={cfg.RERANKER_MODEL} onChange={v => set('RERANKER_MODEL', v)}
             placeholder="Qwen/Qwen3-Reranker-0.6B" />
         </div>
       </div>
       <div>
-        <Label>Rerank via</Label>
+        <FieldLabel fieldKey="RERANK_PROVIDER">Rerank via</FieldLabel>
         <Select
-          value={useTirRerank ? 'tir' : (cfg.RERANK_PROVIDER || 'gemini')}
+          fieldKey="RERANK_PROVIDER"
+          value={tirRerankSelectValue(useTirRerank, cfg.RERANK_PROVIDER)}
           onChange={v => {
             if (v === 'tir') {
               set('RERANK_PROVIDER', 'local')
@@ -149,13 +185,13 @@ function TirSection({ cfg, set, useTirRerank }) {
           ]}
         />
       </div>
-      {(cfg.RERANK_PROVIDER || '').toLowerCase() === 'gemini' && (
+      {isGeminiRerankProvider(rerankProvider) && (
         <GeminiKeyFields cfg={cfg} set={set} />
       )}
-      {(cfg.RERANK_PROVIDER || '').toLowerCase() === 'jina' && (
+      {isJinaRerankProvider(rerankProvider) && (
         <div>
-          <Label>Jina API key</Label>
-          <Input type="password" value={cfg.JINA_API_KEY} onChange={v => set('JINA_API_KEY', v)}
+          <FieldLabel fieldKey="JINA_API_KEY">Jina API key</FieldLabel>
+          <Input fieldKey="JINA_API_KEY" type="password" value={cfg.JINA_API_KEY} onChange={v => set('JINA_API_KEY', v)}
             placeholder="jina_…" monospace />
         </div>
       )}
@@ -163,10 +199,17 @@ function TirSection({ cfg, set, useTirRerank }) {
   )
 }
 
+TirSection.propTypes = {
+  cfg: cfgPropType,
+  set: setPropType,
+  useTirRerank: PropTypes.bool.isRequired,
+}
+
 function GeminiJinaSection({
   cfg, set, setCfg, geminiDemoEnabled, geminiEmbeddingModels, geminiRerankModels,
   loadingGeminiModels, geminiModelError,
 }) {
+  const rerankProvider = (cfg.RERANK_PROVIDER || 'gemini').toLowerCase()
   return (
     <div className="space-y-4 pl-1 border-l-2 border-sky-200">
       <GeminiKeyFields cfg={cfg} set={set} />
@@ -178,23 +221,25 @@ function GeminiJinaSection({
       )}
       <div className="grid grid-cols-2 gap-4">
         <div>
-          <Label>Embedding model (Gemini)</Label>
+          <FieldLabel fieldKey="GEMINI_EMBEDDING_MODEL">Embedding model (Gemini)</FieldLabel>
           <Select
+            fieldKey="GEMINI_EMBEDDING_MODEL"
             value={cfg.GEMINI_EMBEDDING_MODEL || cfg.EMBEDDING_MODEL || 'gemini-embedding-2'}
             onChange={v => {
               set('GEMINI_EMBEDDING_MODEL', v)
               set('EMBEDDING_MODEL', v)
               set('EMBEDDING_PROVIDER', 'gemini')
             }}
-            options={(geminiEmbeddingModels.length ? geminiEmbeddingModels : ['gemini-embedding-2']).map(m => ({
+            options={geminiModelListOrDefault(geminiEmbeddingModels, 'gemini-embedding-2').map(m => ({
               value: m, label: m,
             }))}
           />
         </div>
         <div>
-          <Label>Rerank provider</Label>
+          <FieldLabel fieldKey="RERANK_PROVIDER">Rerank provider</FieldLabel>
           <Select
-            value={(cfg.RERANK_PROVIDER || 'gemini').toLowerCase() === 'jina' ? 'jina' : 'gemini'}
+            fieldKey="RERANK_PROVIDER"
+            value={geminiRerankSelectValue(rerankProvider)}
             onChange={v => {
               set('RERANK_PROVIDER', v)
               if (v === 'gemini' && geminiRerankModels.length > 0) {
@@ -212,33 +257,40 @@ function GeminiJinaSection({
         </div>
       </div>
       <div>
-        <Label>Rerank model</Label>
-        {(cfg.RERANK_PROVIDER || 'gemini').toLowerCase() === 'jina' ? (
-          <Input
-            value={cfg.JINA_RERANK_MODEL || cfg.RERANKER_MODEL}
-            onChange={v => {
-              set('JINA_RERANK_MODEL', v)
-              set('RERANKER_MODEL', v)
-            }}
-            placeholder="jina-reranker-v2-base-multilingual"
-          />
+        {isJinaRerankProvider(rerankProvider) ? (
+          <>
+            <FieldLabel fieldKey="JINA_RERANK_MODEL">Rerank model</FieldLabel>
+            <Input
+              fieldKey="JINA_RERANK_MODEL"
+              value={cfg.JINA_RERANK_MODEL || cfg.RERANKER_MODEL}
+              onChange={v => {
+                set('JINA_RERANK_MODEL', v)
+                set('RERANKER_MODEL', v)
+              }}
+              placeholder="jina-reranker-v2-base-multilingual"
+            />
+          </>
         ) : (
-          <Select
-            value={cfg.GEMINI_RERANK_MODEL || cfg.RERANKER_MODEL}
-            onChange={v => {
-              set('GEMINI_RERANK_MODEL', v)
-              set('RERANKER_MODEL', v)
-            }}
-            options={(geminiRerankModels.length ? geminiRerankModels : ['gemini-1.5-flash']).map(m => ({
-              value: m, label: m,
-            }))}
-          />
+          <>
+            <FieldLabel fieldKey="GEMINI_RERANK_MODEL">Rerank model</FieldLabel>
+            <Select
+              fieldKey="GEMINI_RERANK_MODEL"
+              value={cfg.GEMINI_RERANK_MODEL || cfg.RERANKER_MODEL}
+              onChange={v => {
+                set('GEMINI_RERANK_MODEL', v)
+                set('RERANKER_MODEL', v)
+              }}
+              options={geminiModelListOrDefault(geminiRerankModels, 'gemini-1.5-flash').map(m => ({
+                value: m, label: m,
+              }))}
+            />
+          </>
         )}
       </div>
-      {(cfg.RERANK_PROVIDER || '').toLowerCase() === 'jina' && (
+      {isJinaRerankProvider(rerankProvider) && (
         <div>
-          <Label>Jina API key</Label>
-          <Input type="password" value={cfg.JINA_API_KEY} onChange={v => set('JINA_API_KEY', v)}
+          <FieldLabel fieldKey="JINA_API_KEY">Jina API key</FieldLabel>
+          <Input fieldKey="JINA_API_KEY" type="password" value={cfg.JINA_API_KEY} onChange={v => set('JINA_API_KEY', v)}
             placeholder="jina_…" monospace />
         </div>
       )}
@@ -246,23 +298,41 @@ function GeminiJinaSection({
   )
 }
 
+GeminiJinaSection.propTypes = {
+  cfg: cfgPropType,
+  set: setPropType,
+  setCfg: setCfgPropType,
+  geminiDemoEnabled: PropTypes.bool.isRequired,
+  geminiEmbeddingModels: PropTypes.arrayOf(PropTypes.string).isRequired,
+  geminiRerankModels: PropTypes.arrayOf(PropTypes.string).isRequired,
+  loadingGeminiModels: PropTypes.bool.isRequired,
+  geminiModelError: PropTypes.string.isRequired,
+}
+
 function GeminiKeyFields({ cfg, set }) {
+  const geminiDemoFieldId = settingsFieldId('GEMINI_ENABLE_DEMO')
   return (
     <div className="space-y-3">
-      <label className="flex items-center gap-2 text-xs text-slate-600">
+      <label htmlFor={geminiDemoFieldId} className="flex items-center gap-2 text-xs text-slate-600">
         <input
+          id={geminiDemoFieldId}
           type="checkbox"
-          checked={(cfg.GEMINI_ENABLE_DEMO || 'false').toLowerCase() === 'true'}
-          onChange={(e) => set('GEMINI_ENABLE_DEMO', e.target.checked ? 'true' : 'false')}
+          checked={geminiDemoChecked(cfg)}
+          onChange={(e) => set('GEMINI_ENABLE_DEMO', configFlagFromCheckbox(e.target.checked))}
           className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
         />
-        Enable Gemini API
+        <span>Enable Gemini API</span>
       </label>
       <div>
-        <Label>Gemini API key</Label>
-        <Input type="password" value={cfg.GEMINI_API_KEY} onChange={v => set('GEMINI_API_KEY', v)}
+        <FieldLabel fieldKey="GEMINI_API_KEY">Gemini API key</FieldLabel>
+        <Input fieldKey="GEMINI_API_KEY" type="password" value={cfg.GEMINI_API_KEY} onChange={v => set('GEMINI_API_KEY', v)}
           placeholder="AIza…" monospace />
       </div>
     </div>
   )
+}
+
+GeminiKeyFields.propTypes = {
+  cfg: cfgPropType,
+  set: setPropType,
 }

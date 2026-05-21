@@ -15,7 +15,13 @@ class ConfigUpdateContractTestCase(unittest.TestCase):
     def test_update_config_marks_restart_required_when_cold_value_changes(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_dir:
             env_path = Path(temporary_dir) / ".env"
-            env_path.write_text("EMBEDDING_PROVIDER=local\n", encoding="utf-8")
+            env_path.write_text(
+                "CLOUD_INFERENCE_ENABLED=true\n"
+                "EMBEDDING_PROVIDER=local\n"
+                "RERANK_PROVIDER=gemini\n"
+                "GEMINI_API_KEY=test-key\n",
+                encoding="utf-8",
+            )
             with patch.object(config_route, "_ENV_PATH", env_path), patch.object(
                 config_route, "_reload_config_only", return_value=None
             ):

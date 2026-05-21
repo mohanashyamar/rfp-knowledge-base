@@ -4,7 +4,6 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>HF → E2E Model Manager</title>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 <style>
   :root {
     --bg: #0d0f14; --surface: #161b27; --surface2: #1e2536;
@@ -13,7 +12,7 @@
     --text: #e2e8f0; --muted: #64748b;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { background: var(--bg); color: var(--text); font-family: 'Inter', sans-serif; min-height: 100vh; }
+  body { background: var(--bg); color: var(--text); font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; min-height: 100vh; }
 
   /* Layout */
   .app { display: grid; grid-template-columns: 280px 1fr; min-height: 100vh; }
@@ -27,6 +26,7 @@
   .logo-sub { font-size: 11px; color: var(--muted); }
 
   /* Nav */
+  button.nav-item { border: none; background: none; width: 100%; text-align: left; font: inherit; }
   .nav-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; cursor: pointer; font-size: 14px; color: var(--muted); transition: all 0.2s; }
   .nav-item:hover, .nav-item.active { background: var(--surface2); color: var(--text); }
   .nav-item.active { color: var(--accent); }
@@ -104,10 +104,10 @@
         <div class="logo-sub">HuggingFace → E2E EOS</div>
       </div>
     </div>
-    <div class="nav-item active" onclick="showPage('search')"><span>🔍</span> Search Models</div>
-    <div class="nav-item" onclick="showPage('local')"><span>💾</span> Local Models</div>
-    <div class="nav-item" onclick="showPage('bucket')"><span>☁️</span> E2E Bucket</div>
-    <div class="nav-item" onclick="showPage('settings')"><span>⚙️</span> Settings</div>
+    <button type="button" class="nav-item active" onclick="showPage('search', this)"><span>🔍</span> Search Models</button>
+    <button type="button" class="nav-item" onclick="showPage('local', this)"><span>💾</span> Local Models</button>
+    <button type="button" class="nav-item" onclick="showPage('bucket', this)"><span>☁️</span> E2E Bucket</button>
+    <button type="button" class="nav-item" onclick="showPage('settings', this)"><span>⚙️</span> Settings</button>
   </div>
 
   <!-- Main Content -->
@@ -212,7 +212,55 @@
   </div>
 </div>
 
-<script>
+<script type="module">
+function jobStatusBadgeText(status) {
+  if (status === 'done') {
+    return '✓ Done';
+  }
+  if (status === 'error') {
+    return '✕ Error';
+  }
+  return '⚡ Running';
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function jsSingleQuoted(value) {
+  const backslash = String.raw`\`
+  const escapedBackslash = String.raw`\\`
+  const escapedQuote = String.raw`\'`
+  return String(value).replaceAll(backslash, escapedBackslash).replaceAll("'", escapedQuote)
+}
+
+function formatSiblingSizeLabel(sizeBytes) {
+  if (sizeBytes == null) {
+    return '?';
+  }
+  return `${(sizeBytes / 1e6).toFixed(1)} MB`;
+}
+
+function modelCardPrefix(model) {
+  let prefix = '';
+  if (model.private) {
+    prefix += '🔒 ';
+  }
+  if (model.gated) {
+    prefix += '🛡️ ';
+  }
+  return prefix + model.id;
+}
+
+function modelCardId(modelId) {
+  return modelId.replaceAll('/', '__');
+}
+
 // ── State ──────────────────────────────────────────────────────────────────────
 let selectedModel = null;
 let activeJobId = null;
@@ -248,13 +296,19 @@ function loadSettings() {
 }
 
 // ── Navigation ─────────────────────────────────────────────────────────────────
-function showPage(page) {
+function showPage(page, navButton) {
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
   document.getElementById(`page-${page}`).classList.add('active');
-  event.currentTarget.classList.add('active');
-  if (page === 'local') loadLocalModels();
-  if (page === 'settings') loadSettings();
+  if (navButton) {
+    navButton.classList.add('active');
+  }
+  if (page === 'local') {
+    loadLocalModels();
+  }
+  if (page === 'settings') {
+    loadSettings();
+  }
 }
 
 // ── Search ─────────────────────────────────────────────────────────────────────
@@ -273,7 +327,8 @@ async function doSearch() {
     const data = await res.json();
     renderSearchResults(data.models || []);
   } catch (e) {
-    document.getElementById('search-results').innerHTML = `<div style="color:var(--red);padding:20px;">Error: ${e.message}</div>`;
+    document.getElementById('search-results').innerHTML =
+      `<div style="color:var(--red);padding:20px;">Error: ${escapeHtml(e.message)}</div>`;
   } finally {
     btn.innerHTML = '🔍 Search';
     btn.disabled = false;
@@ -283,23 +338,24 @@ async function doSearch() {
 function renderSearchResults(models) {
   const el = document.getElementById('search-results');
   if (!models.length) { el.innerHTML = '<div style="color:var(--muted);padding:20px;">No models found.</div>'; return; }
-  el.innerHTML = models.map(m => `
-    <div class="model-card" onclick="selectModel('${m.id}')" id="mc-${m.id.replace(/\//g,'__')}">
-      <div class="model-name">
-        ${m.private ? '🔒 ' : ''}${m.gated ? '🛡️ ' : ''}${m.id}
-      </div>
+  el.innerHTML = models.map(m => {
+    const safeId = escapeHtml(modelCardId(m.id));
+    const modelArg = jsSingleQuoted(m.id);
+    return `
+    <div class="model-card" role="button" tabindex="0" onclick="selectModel('${modelArg}')" onkeydown="if(event.key==='Enter'||event.key===' ')selectModel('${modelArg}')" id="mc-${safeId}">
+      <div class="model-name">${escapeHtml(modelCardPrefix(m))}</div>
       <div class="model-meta">
-        <span>⬇️ ${(m.downloads/1000).toFixed(0)}k</span>
-        <span>❤️ ${m.likes}</span>
+        <span>⬇️ ${escapeHtml((m.downloads / 1000).toFixed(0))}k</span>
+        <span>❤️ ${escapeHtml(m.likes)}</span>
       </div>
-      <div class="model-tags">${(m.tags||[]).map(t=>`<span class="tag">${t}</span>`).join('')}</div>
-    </div>
-  `).join('');
+      <div class="model-tags">${(m.tags || []).map(t => `<span class="tag">${escapeHtml(t)}</span>`).join('')}</div>
+    </div>`;
+  }).join('');
 }
 
 async function selectModel(id) {
   document.querySelectorAll('.model-card').forEach(c => c.classList.remove('selected'));
-  const safeId = id.replace(/\//g,'__');
+  const safeId = id.replaceAll('/', '__');
   document.getElementById(`mc-${safeId}`)?.classList.add('selected');
   selectedModel = id;
   document.getElementById('model-detail').style.display = 'none';
@@ -311,10 +367,13 @@ async function selectModel(id) {
   const info = await res.json();
 
   document.getElementById('detail-name').textContent = id;
-  document.getElementById('detail-meta').textContent =
-    `${info.files} files  •  ${info.total_size_gb != null ? info.total_size_gb + ' GB' : 'Size unknown'}`;
+  let sizeLabel = 'Size unknown';
+  if (info.total_size_gb != null) {
+    sizeLabel = `${info.total_size_gb} GB`;
+  }
+  document.getElementById('detail-meta').textContent = `${info.files} files  •  ${sizeLabel}`;
   document.getElementById('detail-files').textContent =
-    (info.siblings||[]).map(f => `${f.name}  (${f.size ? (f.size/1e6).toFixed(1)+' MB' : '?'})`).join('\n');
+    (info.siblings || []).map(f => `${f.name}  (${formatSiblingSizeLabel(f.size)})`).join('\n');
   document.getElementById('model-detail').style.display = 'block';
 }
 
@@ -375,8 +434,9 @@ async function pollJob() {
   document.getElementById('job-progress').style.width = (job.progress || 0) + '%';
 
   const badge = document.getElementById('job-status-badge');
-  badge.className = 'status-badge ml-auto status-' + (job.status || 'running');
-  badge.textContent = job.status === 'done' ? '✓ Done' : job.status === 'error' ? '✕ Error' : '⚡ Running';
+  const jobStatus = job.status || 'running';
+  badge.className = 'status-badge ml-auto status-' + jobStatus;
+  badge.textContent = jobStatusBadgeText(job.status);
 
   const logs = job.logs || [];
   document.getElementById('job-logs').textContent = logs.join('\n');
@@ -397,17 +457,20 @@ async function loadLocalModels() {
     tbody.innerHTML = '<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:30px;">No models downloaded yet.</td></tr>';
     return;
   }
-  tbody.innerHTML = data.models.map(m => `
+  tbody.innerHTML = data.models.map(m => {
+    const modelArg = jsSingleQuoted(m.model_id);
+    const folderArg = jsSingleQuoted(m.folder);
+    return `
     <tr>
-      <td style="font-weight:600;">${m.model_id}</td>
-      <td>${m.files} files</td>
-      <td>${m.size_gb} GB</td>
+      <td style="font-weight:600;">${escapeHtml(m.model_id)}</td>
+      <td>${escapeHtml(m.files)} files</td>
+      <td>${escapeHtml(m.size_gb)} GB</td>
       <td>
-        <button class="btn btn-secondary btn-sm" onclick="uploadLocal('${m.model_id}')">☁️ Upload to E2E</button>
-        <button class="btn btn-danger btn-sm" onclick="deleteLocal('${m.folder}')" style="margin-left:6px;">🗑️ Delete</button>
+        <button class="btn btn-secondary btn-sm" onclick="uploadLocal('${modelArg}')">☁️ Upload to E2E</button>
+        <button class="btn btn-danger btn-sm" onclick="deleteLocal('${folderArg}')" style="margin-left:6px;">🗑️ Delete</button>
       </td>
-    </tr>
-  `).join('');
+    </tr>`;
+  }).join('');
 }
 
 // ── Bucket ─────────────────────────────────────────────────────────────────────
@@ -420,13 +483,23 @@ async function loadBucket() {
   const tbody = document.getElementById('bucket-body');
   if (!data.objects?.length) { tbody.innerHTML = '<tr><td colspan="3" style="color:var(--muted);text-align:center;padding:20px;">Bucket is empty.</td></tr>'; return; }
   tbody.innerHTML = data.objects.map(o => `
-    <tr><td style="font-family:monospace;font-size:12px;">${o.key}</td><td>${o.size_mb} MB</td><td style="color:var(--muted);font-size:12px;">${o.last_modified.substring(0,19)}</td></tr>
+    <tr><td style="font-family:monospace;font-size:12px;">${escapeHtml(o.key)}</td><td>${escapeHtml(o.size_mb)} MB</td><td style="color:var(--muted);font-size:12px;">${escapeHtml(o.last_modified.substring(0, 19))}</td></tr>
   `).join('');
 }
 
-// Init
+// Expose handlers for inline onclick attributes (module scope is not global).
+globalThis.showPage = showPage;
+globalThis.doSearch = doSearch;
+globalThis.startDownload = startDownload;
+globalThis.loadLocalModels = loadLocalModels;
+globalThis.loadBucket = loadBucket;
+globalThis.saveSettings = saveSettings;
+globalThis.selectModel = selectModel;
+globalThis.uploadLocal = uploadLocal;
+globalThis.deleteLocal = deleteLocal;
+
 loadSettings();
-doSearch();
+await doSearch();
 </script>
 </body>
 </html>

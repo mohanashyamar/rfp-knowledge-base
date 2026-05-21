@@ -1,0 +1,13 @@
+{
+  "sonarlint.rules": {
+    "javascript:S6774": {
+      "level": "off"
+    },
+    "javascript:S6747": {
+      "level": "off"
+    },
+    "javascript:S6766": {
+      "level": "off"
+    }
+  }
+}

@@ -53,7 +53,7 @@ export function inferTuningPresetLabel(cfg) {
   const id = (cfg.RETRIEVAL_TUNING_PRESET || '').toLowerCase()
   const found = TUNING_PRESET_OPTIONS.find(p => p.id === id)
   if (found) return found.label
-  const thresh = parseFloat(cfg.RETRIEVAL_CONFIDENCE_THRESHOLD || '0.55')
+  const thresh = Number.parseFloat(cfg.RETRIEVAL_CONFIDENCE_THRESHOLD || '0.55')
   if (thresh >= 0.6) return 'Strict'
   if (thresh <= 0.5) return 'Permissive'
   return 'Balanced'

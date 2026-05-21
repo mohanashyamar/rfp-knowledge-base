@@ -1,7 +1,21 @@
+import PropTypes from 'prop-types'
 import { Card } from './settings-ui'
 import { applyCloudTestingPreset, applyLocalStackPreset } from './inference-presets'
 import { LocalInferencePanel } from './LocalInferencePanel'
 import { CloudInferencePanel } from './CloudInferencePanel'
+import { stackModeButtonClass } from '../../utils/ui-helpers'
+
+const cfgPropType = PropTypes.object.isRequired
+const setPropType = PropTypes.func.isRequired
+const setCfgPropType = PropTypes.func.isRequired
+
+const geminiStatePropType = PropTypes.shape({
+  geminiDemoEnabled: PropTypes.bool.isRequired,
+  geminiEmbeddingModels: PropTypes.arrayOf(PropTypes.string).isRequired,
+  geminiRerankModels: PropTypes.arrayOf(PropTypes.string).isRequired,
+  loadingGeminiModels: PropTypes.bool.isRequired,
+  geminiModelError: PropTypes.string.isRequired,
+})
 
 export function InferenceBackendCard({ cfg, setCfg, set, geminiState, stackRef }) {
   const cloudOn = (cfg.CLOUD_INFERENCE_ENABLED || 'false').toLowerCase() === 'true'
@@ -61,14 +75,18 @@ export function InferenceBackendCard({ cfg, setCfg, set, geminiState, stackRef }
   )
 }
 
+InferenceBackendCard.propTypes = {
+  cfg: cfgPropType,
+  setCfg: setCfgPropType,
+  set: setPropType,
+  geminiState: geminiStatePropType,
+  stackRef: PropTypes.shape({ current: PropTypes.any }),
+}
+
 function StackModeButton({ label, sublabel, selected, variant, onClick }) {
   const selectedLocal = selected && variant === 'local'
   const selectedCloud = selected && variant === 'cloud'
-  const base = selectedLocal
-    ? 'border-emerald-500 bg-emerald-50 ring-2 ring-emerald-400 ring-offset-1'
-    : selectedCloud
-      ? 'border-sky-500 bg-sky-50 ring-2 ring-sky-400 ring-offset-1'
-      : 'border-slate-200 bg-white hover:border-slate-300'
+  const base = stackModeButtonClass(selectedLocal, selectedCloud)
   return (
     <button
       type="button"
@@ -79,4 +97,12 @@ function StackModeButton({ label, sublabel, selected, variant, onClick }) {
       <span className="block text-[11px] text-slate-500 mt-0.5">{sublabel}</span>
     </button>
   )
+}
+
+StackModeButton.propTypes = {
+  label: PropTypes.string.isRequired,
+  sublabel: PropTypes.string.isRequired,
+  selected: PropTypes.bool.isRequired,
+  variant: PropTypes.oneOf(['local', 'cloud']).isRequired,
+  onClick: PropTypes.func.isRequired,
 }

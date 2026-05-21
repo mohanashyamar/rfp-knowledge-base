@@ -1,15 +1,41 @@
 import { useState } from 'react'
+import PropTypes from 'prop-types'
 import { openSettingsRetrieval } from './settings/settings-navigation'
+import {
+  hasSearchCompleted,
+  lowConfidenceCandidatesLabel,
+  scoreBadgeColorClass,
+  searchDocumentPreview,
+  searchExpandToggleLabel,
+  searchResultKey,
+  searchResultsHeading,
+  showExpandEllipsis,
+  showResultPage,
+  sourceFileKey,
+} from '../utils/ui-helpers'
+
+const searchResultPropType = PropTypes.shape({
+  document: PropTypes.string,
+  source: PropTypes.string,
+  page: PropTypes.oneOfType([PropTypes.string, PropTypes.number]),
+  rerank_score: PropTypes.number,
+  doc_type: PropTypes.string,
+})
 
 function ScoreBadge({ score, label }) {
   if (score == null) return null
   const pct = Math.round(score * 1000) / 10
-  const color = pct >= 70 ? 'bg-green-50 text-green-700' : pct >= 40 ? 'bg-amber-50 text-amber-700' : 'bg-slate-50 text-slate-500'
+  const color = scoreBadgeColorClass(pct)
   return (
     <span className={`text-xs px-1.5 py-0.5 rounded font-medium ${color}`}>
-      {label} {pct}%
+      {label}{' '}{pct}%
     </span>
   )
+}
+
+ScoreBadge.propTypes = {
+  score: PropTypes.number,
+  label: PropTypes.string.isRequired,
 }
 
 function ResultCard({ result, index }) {
@@ -23,8 +49,11 @@ function ResultCard({ result, index }) {
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-xs font-medium text-slate-400 flex-shrink-0">#{index + 1}</span>
           <span className="text-sm font-medium text-slate-800 truncate">{result.source}</span>
-          {result.page && result.page !== '?' && (
-            <span className="text-xs text-slate-400 flex-shrink-0">p. {result.page}</span>
+          {showResultPage(result.page) && (
+            <span className="text-xs text-slate-400 flex-shrink-0">
+              {'p. '}
+              {result.page}
+            </span>
           )}
         </div>
         <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -37,17 +66,25 @@ function ResultCard({ result, index }) {
         </div>
       </div>
       <p className="text-sm text-slate-600 mt-2 leading-relaxed">
-        {expanded ? result.document : preview}
-        {hasMore && !expanded && '…'}
+        {searchDocumentPreview(expanded, result.document, preview)}
+        {showExpandEllipsis(expanded, hasMore) && '…'}
       </p>
       {hasMore && (
-        <button onClick={() => setExpanded(v => !v)}
-          className="text-xs text-indigo-500 hover:underline mt-1">
-          {expanded ? 'Show less' : 'Show more'}
+        <button
+          type="button"
+          onClick={() => setExpanded(value => !value)}
+          className="text-xs text-indigo-500 hover:underline mt-1"
+        >
+          {searchExpandToggleLabel(expanded)}
         </button>
       )}
     </div>
   )
+}
+
+ResultCard.propTypes = {
+  result: searchResultPropType.isRequired,
+  index: PropTypes.number.isRequired,
 }
 
 export default function Search() {
@@ -63,8 +100,10 @@ export default function Search() {
   const [error,        setError]        = useState(null)
   const [genError,     setGenError]     = useState(null)
 
+  const isQueryEmpty = query.trim().length === 0
+
   const handleSearch = async () => {
-    if (!query.trim()) return
+    if (isQueryEmpty) return
     setSearching(true)
     setError(null)
     setResults(null)
@@ -77,14 +116,14 @@ export default function Search() {
         headers: { 'Content-Type': 'application/json' },
         body:    JSON.stringify({ query: query.trim(), max_results: maxResults }),
       })
-      if (!r.ok) {
-        const e = await r.json().catch(() => ({}))
-        setError(e.detail || `Search failed (${r.status})`)
-      } else {
+      if (r.ok) {
         const data = await r.json()
         setResults(data.results ?? [])
         setDebugResults(data.debug_results ?? [])
         setSearchStatus(data.status ?? null)
+      } else {
+        const e = await r.json().catch(() => ({}))
+        setError(e.detail || `Search failed (${r.status})`)
       }
     } catch {
       setError('Cannot reach API. Is the server running?')
@@ -93,7 +132,7 @@ export default function Search() {
   }
 
   const handleGenerate = async () => {
-    if (!query.trim()) return
+    if (isQueryEmpty) return
     setGenerating(true)
     setGenError(null)
     setAnswer(null)
@@ -103,14 +142,14 @@ export default function Search() {
         headers: { 'Content-Type': 'application/json' },
         body:    JSON.stringify({ question: query.trim(), max_results: maxResults }),
       })
-      if (!r.ok) {
-        const e = await r.json().catch(() => ({}))
-        setGenError(e.detail || `Generation failed (${r.status})`)
-      } else {
+      if (r.ok) {
         const data = await r.json()
         setAnswer(data.answer)
         setSources(data.sources ?? [])
         if (data.results?.length) setResults(data.results)
+      } else {
+        const e = await r.json().catch(() => ({}))
+        setGenError(e.detail || `Generation failed (${r.status})`)
       }
     } catch {
       setGenError('Cannot reach API. Is the server running?')
@@ -126,8 +165,12 @@ export default function Search() {
     <div className="space-y-5">
       {/* Query input */}
       <div className="bg-white border border-slate-200 rounded-xl p-5">
-        <label className="text-xs font-medium text-slate-700 block mb-2">Query</label>
+        <label htmlFor="search-query" className="text-xs font-medium text-slate-700 block mb-2">
+          Query
+        </label>
         <textarea
+          id="search-query"
+          name="search-query"
           value={query}
           onChange={e => setQuery(e.target.value)}
           onKeyDown={handleKeyDown}
@@ -137,38 +180,49 @@ export default function Search() {
         />
         <div className="flex items-center justify-between mt-3">
           <div className="flex items-center gap-2">
-            <label className="text-xs text-slate-500">Results:</label>
+            <label htmlFor="search-max-results" className="text-xs text-slate-500">
+              Results:
+            </label>
             <select
+              id="search-max-results"
+              name="search-max-results"
               value={maxResults}
               onChange={e => setMaxResults(Number(e.target.value))}
               className="text-xs border border-slate-200 rounded px-2 py-1 bg-white focus:outline-none focus:ring-1 focus:ring-indigo-400"
             >
               {[3, 5, 8, 10, 15].map(n => <option key={n} value={n}>{n}</option>)}
             </select>
-            <span className="text-xs text-slate-300">· Ctrl+Enter to search</span>
+            <span className="text-xs text-slate-300">
+              {' · '}
+              Ctrl+Enter to search
+            </span>
           </div>
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={handleSearch}
-              disabled={searching || !query.trim()}
+              disabled={searching || isQueryEmpty}
+              aria-label="Search knowledge base"
               className="px-4 py-2 bg-slate-800 text-white text-xs font-medium rounded-lg hover:bg-slate-900 disabled:opacity-40 transition-colors"
             >
               {searching ? (
                 <span className="flex items-center gap-1.5">
                   <span className="w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  Searching…
+                  <span>Searching…</span>
                 </span>
               ) : 'Search'}
             </button>
             <button
+              type="button"
               onClick={handleGenerate}
-              disabled={generating || !query.trim()}
+              disabled={generating || isQueryEmpty}
+              aria-label="Generate answer from search results"
               className="px-4 py-2 bg-indigo-600 text-white text-xs font-medium rounded-lg hover:bg-indigo-700 disabled:opacity-40 transition-colors"
             >
               {generating ? (
                 <span className="flex items-center gap-1.5">
                   <span className="w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  Generating…
+                  <span>Generating…</span>
                 </span>
               ) : 'Generate Answer'}
             </button>
@@ -184,7 +238,8 @@ export default function Search() {
       {/* Generated answer */}
       {genError && (
         <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-700">
-          <span className="font-medium">Generation failed: </span>{genError}
+          <span className="font-medium">Generation failed:</span>{' '}
+          {genError}
         </div>
       )}
 
@@ -194,9 +249,12 @@ export default function Search() {
             <p className="text-xs font-semibold text-indigo-700 uppercase tracking-wide">Generated Answer</p>
             {sources.length > 0 && (
               <div className="flex items-center gap-1 flex-wrap justify-end">
-                {sources.map(s => (
-                  <span key={s} className="text-xs bg-indigo-100 text-indigo-600 px-2 py-0.5 rounded font-medium max-w-[180px] truncate">
-                    {s}
+                {sources.map((sourceName, sourceIndex) => (
+                  <span
+                    key={sourceFileKey(sourceName, sourceIndex)}
+                    className="text-xs bg-indigo-100 text-indigo-600 px-2 py-0.5 rounded font-medium max-w-[180px] truncate"
+                  >
+                    {sourceName}
                   </span>
                 ))}
               </div>
@@ -207,16 +265,12 @@ export default function Search() {
       )}
 
       {/* Search results */}
-      {results !== null && (
+      {hasSearchCompleted(results) && (
         <div className="space-y-4">
           {/* Confident results */}
           <div>
             <p className="text-xs font-medium text-slate-500 mb-3">
-              {results.length === 0
-                ? searchStatus === 'no_match'
-                  ? 'No results above confidence threshold.'
-                  : 'No results found.'
-                : `${results.length} result${results.length !== 1 ? 's' : ''} retrieved`}
+              {searchResultsHeading(results.length, searchStatus)}
             </p>
             {results.length === 0 && searchStatus === 'no_match' && (
               <p className="text-xs text-indigo-700 bg-indigo-50 border border-indigo-100 rounded-lg px-3 py-2 mb-3">
@@ -232,7 +286,9 @@ export default function Search() {
             )}
             {results.length > 0 && (
               <div className="space-y-3">
-                {results.map((r, i) => <ResultCard key={i} result={r} index={i} />)}
+                {results.map((r, i) => (
+                  <ResultCard key={searchResultKey(r, i)} result={r} index={i} />
+                ))}
               </div>
             )}
           </div>
@@ -243,14 +299,16 @@ export default function Search() {
               <summary className="cursor-pointer list-none">
                 <div className="flex items-center gap-2 py-2">
                   <span className="text-xs font-medium text-amber-600 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
-                    {debugResults.length} low-confidence candidate{debugResults.length !== 1 ? 's' : ''} (below threshold)
+                    {lowConfidenceCandidatesLabel(debugResults.length)}
                   </span>
                   <span className="text-xs text-slate-400 group-open:hidden">▸ expand to inspect</span>
                   <span className="text-xs text-slate-400 hidden group-open:inline">▾ collapse</span>
                 </div>
               </summary>
               <div className="space-y-3 mt-2 opacity-60">
-                {debugResults.map((r, i) => <ResultCard key={i} result={r} index={i} />)}
+                {debugResults.map((r, i) => (
+                  <ResultCard key={searchResultKey(r, i)} result={r} index={i} />
+                ))}
               </div>
               <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2 mt-2">
                 These chunks were retrieved but scored below the confidence threshold — they were NOT used for generation.
@@ -258,7 +316,7 @@ export default function Search() {
                 <button type="button" onClick={openSettingsRetrieval} className="font-medium underline">
                   Retrieval Settings
                 </button>
-                .
+                {'.'}
               </p>
             </details>
           )}

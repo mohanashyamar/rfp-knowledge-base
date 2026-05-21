@@ -3,8 +3,20 @@ import PropTypes from 'prop-types'
 import { InferenceStackProvider, useInferenceStack } from './context/InferenceStackContext'
 import { SETTINGS_NAV_EVENT } from './pages/settings/settings-navigation'
 import { TestingModeShell } from './pages/layout/TestingModeShell'
-import Dashboard from './pages/Dashboard'
-import CloudTestingDashboard from './pages/CloudTestingDashboard'
+import { DashboardTabContent } from './pages/DashboardTabContent'
+import { AppLogoIcon } from './components/AppLogoIcon'
+import {
+  appHeaderClass,
+  appHeaderInnerClass,
+  appLogoBoxClass,
+  appMainClass,
+  appRootClass,
+  appSubtitleClass,
+  appSubtitleText,
+  showTestingModeShell,
+  tabBarNavButtonClass,
+  tabBarNavClass,
+} from './utils/ui-helpers'
 import Settings from './pages/Settings'
 import Search from './pages/Search'
 import KnowledgeBase from './pages/KnowledgeBase'
@@ -21,28 +33,30 @@ const LOCAL_TABS = [
 
 const CLOUD_TABS = [
   { id: 'settings', label: 'Settings' },
-  { id: 'search', label: 'Search (cloud)' },
-  { id: 'kb', label: 'Knowledge Base (cloud)' },
+  { id: 'search', label: 'Search — cloud' },
+  { id: 'kb', label: 'Knowledge Base — cloud' },
   { id: 'benchmark', label: 'Benchmark' },
   { id: 'dashboard', label: 'Dashboard' },
 ]
 
+function resolveAppTabs(isCloudStack) {
+  if (isCloudStack) {
+    return CLOUD_TABS
+  }
+  return LOCAL_TABS
+}
+
 function TabBar({ tabs, tab, onTabClick, cloudActive }) {
-  const activeClass = cloudActive
-    ? 'border-sky-600 text-sky-700'
-    : 'border-indigo-600 text-indigo-600'
   return (
-    <div className="max-w-4xl mx-auto px-6 flex gap-1 flex-wrap">
-      {tabs.map(t => (
+    <div className={tabBarNavClass()}>
+      {tabs.map((item) => (
         <button
-          key={t.id}
+          key={item.id}
           type="button"
-          onClick={() => onTabClick(t.id)}
-          className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
-            tab === t.id ? activeClass : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
+          onClick={() => onTabClick(item.id)}
+          className={tabBarNavButtonClass(tab === item.id, cloudActive)}
         >
-          {t.label}
+          {item.label}
         </button>
       ))}
     </div>
@@ -61,6 +75,59 @@ TabBar.propTypes = {
   cloudActive: PropTypes.bool.isRequired,
 }
 
+function AppHeader({ isCloudStack, cfg, tabBar, onExitToLocal }) {
+  const shell = showTestingModeShell(isCloudStack, cfg)
+  return (
+    <header className={appHeaderClass(isCloudStack)}>
+      <div className={appHeaderInnerClass()}>
+        <div className={appLogoBoxClass(isCloudStack)}>
+          <AppLogoIcon />
+        </div>
+        <div>
+          <h1 className="text-base font-semibold text-slate-900 leading-tight">RFP Knowledge Base</h1>
+          <p className={appSubtitleClass(isCloudStack)}>
+            {appSubtitleText(isCloudStack)}
+          </p>
+        </div>
+      </div>
+      {shell ? (
+        <TestingModeShell cfg={cfg} onExitToLocal={onExitToLocal}>
+          {tabBar}
+        </TestingModeShell>
+      ) : (
+        tabBar
+      )}
+    </header>
+  )
+}
+
+AppHeader.propTypes = {
+  isCloudStack: PropTypes.bool.isRequired,
+  cfg: PropTypes.object.isRequired,
+  tabBar: PropTypes.node.isRequired,
+  onExitToLocal: PropTypes.func.isRequired,
+}
+
+function AppMain({ tab, isCloudStack, onNavigate }) {
+  return (
+    <main className={appMainClass()}>
+      {tab === 'settings' && <Settings />}
+      {tab === 'kb' && <KnowledgeBase />}
+      {tab === 'search' && <Search />}
+      {tab === 'benchmark' && <Benchmark />}
+      {tab === 'dashboard' && (
+        <DashboardTabContent isCloudStack={isCloudStack} onNavigate={onNavigate} />
+      )}
+    </main>
+  )
+}
+
+AppMain.propTypes = {
+  tab: PropTypes.string.isRequired,
+  isCloudStack: PropTypes.bool.isRequired,
+  onNavigate: PropTypes.func.isRequired,
+}
+
 function AppContent() {
   const { isCloudStack, loading, cfg } = useInferenceStack()
   const [tab, setTab] = useState('settings')
@@ -76,13 +143,19 @@ function AppContent() {
   }, [])
 
   useEffect(() => {
-    if (loading) return
-    if (userPickedTab.current) return
+    if (loading) {
+      return
+    }
+    if (userPickedTab.current) {
+      return
+    }
     userPickedTab.current = true
-    if (isCloudStack) setTab('search')
+    if (isCloudStack) {
+      setTab('search')
+    }
   }, [loading, isCloudStack])
 
-  const tabs = isCloudStack ? CLOUD_TABS : LOCAL_TABS
+  const tabs = resolveAppTabs(isCloudStack)
 
   const handleTabClick = (id) => {
     userPickedTab.current = true
@@ -94,59 +167,19 @@ function AppContent() {
     setTab(id)
   }
 
-  const rootClass = isCloudStack
-    ? 'min-h-screen bg-sky-50/40 font-sans'
-    : 'min-h-screen bg-slate-50 font-sans'
-  const headerClass = isCloudStack
-    ? 'bg-white border-b border-sky-200 sticky top-0 z-20'
-    : 'bg-white border-b border-slate-200 sticky top-0 z-20'
-
   const tabBar = (
     <TabBar tabs={tabs} tab={tab} onTabClick={handleTabClick} cloudActive={isCloudStack} />
   )
 
   return (
-    <div className={rootClass}>
-      <header className={headerClass}>
-        <div className="max-w-4xl mx-auto px-6 py-4 flex items-center gap-3">
-          <div className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${
-            isCloudStack ? 'bg-sky-600' : 'bg-indigo-600'
-          }`}>
-            <svg className="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-            </svg>
-          </div>
-          <div>
-            <h1 className="text-base font-semibold text-slate-900 leading-tight">RFP Knowledge Base</h1>
-            <p className={`text-xs ${isCloudStack ? 'text-sky-600' : 'text-slate-400'}`}>
-              {isCloudStack
-                ? 'Cloud testing workspace'
-                : 'Configuration Panel · Local · on-device stack'}
-            </p>
-          </div>
-        </div>
-
-        {isCloudStack && cfg && Object.keys(cfg).length > 0 ? (
-          <TestingModeShell cfg={cfg} onExitToLocal={() => handleNavigate('settings')}>
-            {tabBar}
-          </TestingModeShell>
-        ) : (
-          tabBar
-        )}
-      </header>
-
-      <main className="max-w-4xl mx-auto px-6 py-8">
-        {tab === 'settings' && <Settings />}
-        {tab === 'kb' && <KnowledgeBase />}
-        {tab === 'search' && <Search />}
-        {tab === 'benchmark' && <Benchmark />}
-        {tab === 'dashboard' && (
-          isCloudStack
-            ? <CloudTestingDashboard onNavigate={handleNavigate} />
-            : <Dashboard />
-        )}
-      </main>
-
+    <div className={appRootClass(isCloudStack)}>
+      <AppHeader
+        isCloudStack={isCloudStack}
+        cfg={cfg}
+        tabBar={tabBar}
+        onExitToLocal={() => handleNavigate('settings')}
+      />
+      <AppMain tab={tab} isCloudStack={isCloudStack} onNavigate={handleNavigate} />
       <LogPanel />
     </div>
   )

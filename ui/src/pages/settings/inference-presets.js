@@ -57,8 +57,15 @@ export function inferPresetLabel(cfg) {
   return 'Recommended'
 }
 
+export function queryVariantSummaryLabel(mode) {
+  if ((mode || 'minimal').toLowerCase() === 'full') {
+    return 'full variants'
+  }
+  return 'minimal variants'
+}
+
 export function activeStackSummary(cfg) {
-  const variant = (cfg.QUERY_VARIANT_MODE || 'minimal').toLowerCase() === 'full' ? 'full variants' : 'minimal variants'
+  const variant = queryVariantSummaryLabel(cfg.QUERY_VARIANT_MODE)
   return `${cfg.EMBEDDING_MODEL || '—'} · ${cfg.RERANKER_MODEL || '—'} · ${variant}`
 }
 

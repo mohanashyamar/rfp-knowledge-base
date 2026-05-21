@@ -196,7 +196,6 @@ def execute_retrieval(
 
         diagnostics = rescue_diagnostics
         ranked = rescue_ranked
-        top_score = ranked[0].rerank_score if ranked else 0.0
 
         status, message, top_score = _classify_retrieval_status(ranked, diagnostics, threshold)
         if status == "ok":

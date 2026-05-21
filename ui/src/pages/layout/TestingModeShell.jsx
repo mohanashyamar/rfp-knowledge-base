@@ -1,4 +1,6 @@
+import PropTypes from 'prop-types'
 import { CLOUD_INDEX_NOTE, activeIndexHint } from '../settings/inference-stack'
+import { stripIndexPrefix } from '../../utils/ui-helpers'
 import { openSettingsInferenceStack } from '../settings/settings-navigation'
 
 export function TestingModeShell({ cfg, onExitToLocal, children }) {
@@ -6,7 +8,7 @@ export function TestingModeShell({ cfg, onExitToLocal, children }) {
 
   const handleExit = () => {
     onExitToLocal()
-    window.setTimeout(() => openSettingsInferenceStack({ switchToLocal: true }), 0)
+    globalThis.setTimeout(() => openSettingsInferenceStack({ switchToLocal: true }), 0)
   }
 
   return (
@@ -26,11 +28,11 @@ export function TestingModeShell({ cfg, onExitToLocal, children }) {
       </div>
       <div className="max-w-4xl mx-auto px-6 pb-2">
         <div
-          role="status"
           className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 leading-relaxed"
+          aria-live="polite"
         >
           <p className="font-semibold text-amber-900">
-            Testing only — cloud stack · {indexHint.replace('Index: ', '')}
+            Testing only — cloud stack · {stripIndexPrefix(indexHint)}
           </p>
           <ul className="mt-2 space-y-1 list-disc list-inside text-amber-900/90">
             <li>Do not upload production or sensitive documents.</li>
@@ -42,4 +44,10 @@ export function TestingModeShell({ cfg, onExitToLocal, children }) {
       {children}
     </>
   )
+}
+
+TestingModeShell.propTypes = {
+  cfg: PropTypes.object.isRequired,
+  onExitToLocal: PropTypes.func.isRequired,
+  children: PropTypes.node.isRequired,
 }

@@ -219,7 +219,13 @@ async def search_models(q: str = "", token: Optional[str] = None):
         raise HTTPException(502, str(e))
 
 
-@app.get("/api/model-info", responses={502: {"description": "HuggingFace API error"}})
+@app.get(
+    "/api/model-info",
+    responses={
+        400: {"description": "Invalid model_id"},
+        502: {"description": "HuggingFace API error"},
+    },
+)
 async def model_info(model_id: str, token: Optional[str] = None):
     try:
         info = _hf_model_info(model_id, token)
@@ -236,7 +242,10 @@ async def model_info(model_id: str, token: Optional[str] = None):
         raise HTTPException(502, str(e))
 
 
-@app.post("/api/download")
+@app.post(
+    "/api/download",
+    responses={400: {"description": "Invalid model_id"}},
+)
 async def start_download(req: DownloadRequest):
     import uuid
     job_id = str(uuid.uuid4())[:8]

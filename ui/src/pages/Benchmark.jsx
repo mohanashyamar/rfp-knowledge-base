@@ -1,4 +1,14 @@
 import { useMemo, useState } from 'react'
+import {
+  benchmarkEffectiveMaxResults,
+  benchmarkEffectiveVariants,
+  benchmarkProgressLabel,
+  benchmarkRunButtonLabel,
+  benchmarkStatusBadgeClass,
+  computeBenchmarkSummary,
+  downloadFile,
+  formatMs,
+} from '../utils/ui-helpers'
 
 const PROFILE_PRESETS = {
   fast: {
@@ -30,18 +40,6 @@ const PROFILE_PRESETS = {
     maxResults: 5,
     queryVariants: [],
   },
-}
-
-function formatMs(value) {
-  if (value == null || Number.isNaN(value)) return '—'
-  return `${Number(value).toFixed(2)} ms`
-}
-
-function percentile(values, p) {
-  if (!values.length) return 0
-  const sorted = [...values].sort((a, b) => a - b)
-  const idx = Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)
-  return sorted[Math.max(0, idx)]
 }
 
 function toCsv(rows) {
@@ -80,16 +78,94 @@ function toCsv(rows) {
   return lines.join('\n')
 }
 
-function downloadFile(filename, content, contentType) {
-  const blob = new Blob([content], { type: contentType })
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-  URL.revokeObjectURL(url)
+function createBenchmarkRow({ profile, query, runIndex, includeGenerate }) {
+  return {
+    profile,
+    query,
+    runIndex,
+    status: 'error',
+    totalMs: 0,
+    retrievalMs: 0,
+    rerankMs: 0,
+    topScore: 0,
+    usedRescue: false,
+    generateEnabled: includeGenerate,
+    generateElapsedMs: 0,
+    error: '',
+  }
+}
+
+async function fetchConfigSnapshot() {
+  try {
+    const configResp = await fetch('/api/config')
+    if (configResp.ok) {
+      return await configResp.json()
+    }
+  } catch {
+    // Config snapshot is optional for benchmark.
+  }
+  return {}
+}
+
+function applySearchResponse(row, searchResp, searchBody) {
+  if (searchResp.ok) {
+    row.status = searchBody.status || 'unknown'
+    row.totalMs = Number(searchBody?.metadata?.total_ms || 0)
+    row.retrievalMs = Number(searchBody?.metadata?.retrieval_ms || 0)
+    row.rerankMs = Number(searchBody?.metadata?.rerank_ms || 0)
+    row.topScore = Number(searchBody?.metadata?.top_score || 0)
+    row.usedRescue = Boolean(searchBody?.metadata?.used_rescue)
+    return
+  }
+  row.error = searchBody.detail || `Search failed (${searchResp.status})`
+}
+
+async function runGenerateTiming(row, query, effectiveMaxResults) {
+  const generateStart = performance.now()
+  const generateResp = await fetch('/api/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      question: query,
+      max_results: effectiveMaxResults,
+    }),
+  })
+  row.generateElapsedMs = performance.now() - generateStart
+  if (generateResp.ok || row.error) {
+    return
+  }
+  const generateBody = await generateResp.json().catch(() => ({}))
+  row.error = generateBody.detail || `Generate failed (${generateResp.status})`
+}
+
+async function runSingleBenchmarkQuery({
+  profile,
+  query,
+  runIndex,
+  includeGenerate,
+  effectiveMaxResults,
+  effectiveVariants,
+}) {
+  const row = createBenchmarkRow({ profile, query, runIndex, includeGenerate })
+  try {
+    const searchResp = await fetch('/api/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query,
+        max_results: effectiveMaxResults,
+        query_variants: effectiveVariants,
+      }),
+    })
+    const searchBody = await searchResp.json().catch(() => ({}))
+    applySearchResponse(row, searchResp, searchBody)
+    if (includeGenerate) {
+      await runGenerateTiming(row, query, effectiveMaxResults)
+    }
+  } catch (err) {
+    row.error = String(err)
+  }
+  return row
 }
 
 export default function Benchmark() {
@@ -112,31 +188,19 @@ export default function Benchmark() {
   )
 
   const activePreset = PROFILE_PRESETS[profile]
-  const effectiveMaxResults = profile === 'custom' ? customMaxResults : activePreset.maxResults
-  const effectiveVariants = profile === 'custom' ? [] : activePreset.queryVariants
-
-  const summary = useMemo(() => {
-    if (!rows.length) return null
-    const totals = rows.map((row) => Number(row.totalMs || 0))
-    const reranks = rows.map((row) => Number(row.rerankMs || 0))
-    const topScores = rows.map((row) => Number(row.topScore || 0))
-    const successCount = rows.filter((row) => row.status === 'ok').length
-    const total = rows.length
-    const average = (arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0)
-    return {
-      count: total,
-      successCount,
-      successRatio: total ? (successCount / total) * 100 : 0,
-      avgTotalMs: average(totals),
-      p50TotalMs: percentile(totals, 50),
-      p95TotalMs: percentile(totals, 95),
-      avgRerankMs: average(reranks),
-      avgTopScore: average(topScores),
-    }
-  }, [rows])
+  const isCustomProfile = profile === 'custom'
+  const effectiveMaxResults = benchmarkEffectiveMaxResults(
+    profile,
+    customMaxResults,
+    activePreset.maxResults
+  )
+  const effectiveVariants = benchmarkEffectiveVariants(profile, activePreset.queryVariants)
+  const summary = useMemo(() => computeBenchmarkSummary(rows), [rows])
+  const hasResults = rows.length > 0
+  const canExport = hasResults && running === false
 
   const runBenchmark = async () => {
-    if (!parsedQueries.length) {
+    if (parsedQueries.length === 0) {
       setError('Enter at least one query (one per line).')
       return
     }
@@ -147,73 +211,19 @@ export default function Benchmark() {
     const totalRuns = parsedQueries.length * runCount
     setProgress({ current: 0, total: totalRuns })
     try {
-      let configSnapshot = {}
-      try {
-        const configResp = await fetch('/api/config')
-        if (configResp.ok) {
-          configSnapshot = await configResp.json()
-        }
-      } catch {
-        // Config snapshot is optional for benchmark.
-      }
+      const configSnapshot = await fetchConfigSnapshot()
       const allRows = []
       let completed = 0
       for (let runIndex = 1; runIndex <= runCount; runIndex += 1) {
         for (const query of parsedQueries) {
-          const row = {
+          const row = await runSingleBenchmarkQuery({
             profile,
             query,
             runIndex,
-            status: 'error',
-            totalMs: 0,
-            retrievalMs: 0,
-            rerankMs: 0,
-            topScore: 0,
-            usedRescue: false,
-            generateEnabled: includeGenerate,
-            generateElapsedMs: 0,
-            error: '',
-          }
-          try {
-            const searchResp = await fetch('/api/search', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                query,
-                max_results: effectiveMaxResults,
-                query_variants: effectiveVariants,
-              }),
-            })
-            const searchBody = await searchResp.json().catch(() => ({}))
-            if (!searchResp.ok) {
-              row.error = searchBody.detail || `Search failed (${searchResp.status})`
-            } else {
-              row.status = searchBody.status || 'unknown'
-              row.totalMs = Number(searchBody?.metadata?.total_ms || 0)
-              row.retrievalMs = Number(searchBody?.metadata?.retrieval_ms || 0)
-              row.rerankMs = Number(searchBody?.metadata?.rerank_ms || 0)
-              row.topScore = Number(searchBody?.metadata?.top_score || 0)
-              row.usedRescue = Boolean(searchBody?.metadata?.used_rescue)
-            }
-            if (includeGenerate) {
-              const generateStart = performance.now()
-              const generateResp = await fetch('/api/generate', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  question: query,
-                  max_results: effectiveMaxResults,
-                }),
-              })
-              row.generateElapsedMs = performance.now() - generateStart
-              if (!generateResp.ok && !row.error) {
-                const generateBody = await generateResp.json().catch(() => ({}))
-                row.error = generateBody.detail || `Generate failed (${generateResp.status})`
-              }
-            }
-          } catch (err) {
-            row.error = String(err)
-          }
+            includeGenerate,
+            effectiveMaxResults,
+            effectiveVariants,
+          })
           allRows.push(row)
           completed += 1
           setProgress({ current: completed, total: totalRuns })
@@ -258,8 +268,11 @@ export default function Benchmark() {
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label className="text-xs font-medium text-slate-700 block mb-1">Profile</label>
+            <label htmlFor="benchmark-profile" className="text-xs font-medium text-slate-700 block mb-1">
+              Profile
+            </label>
             <select
+              id="benchmark-profile"
               value={profile}
               onChange={(event) => setProfile(event.target.value)}
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -273,8 +286,11 @@ export default function Benchmark() {
             <p className="text-xs text-slate-400 mt-1">{activePreset.description}</p>
           </div>
           <div>
-            <label className="text-xs font-medium text-slate-700 block mb-1">Run Count</label>
+            <label htmlFor="benchmark-run-count" className="text-xs font-medium text-slate-700 block mb-1">
+              Run Count
+            </label>
             <input
+              id="benchmark-run-count"
               type="number"
               min="1"
               max="10"
@@ -287,38 +303,43 @@ export default function Benchmark() {
 
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label className="text-xs font-medium text-slate-700 block mb-1">Max Results</label>
+            <label htmlFor="benchmark-max-results" className="text-xs font-medium text-slate-700 block mb-1">
+              Max Results
+            </label>
             <input
+              id="benchmark-max-results"
               type="number"
               min="1"
               max="20"
-              disabled={profile !== 'custom'}
+              disabled={isCustomProfile === false}
               value={effectiveMaxResults}
               onChange={(event) => setCustomMaxResults(Math.max(1, Number(event.target.value) || 1))}
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-400"
             />
-            {profile !== 'custom' && (
+            {isCustomProfile ? null : (
               <p className="text-xs text-slate-400 mt-1">Preset-controlled for selected profile.</p>
             )}
           </div>
           <div className="flex items-end">
-            <label className="inline-flex items-center gap-2 text-sm text-slate-700">
+            <label htmlFor="benchmark-include-generate" className="inline-flex items-center gap-2 text-sm text-slate-700">
               <input
+                id="benchmark-include-generate"
                 type="checkbox"
                 checked={includeGenerate}
                 onChange={(event) => setIncludeGenerate(event.target.checked)}
                 className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
               />
-              Include generate timing
+              <span>Include generate timing</span>
             </label>
           </div>
         </div>
 
         <div>
-          <label className="text-xs font-medium text-slate-700 block mb-1">
+          <label htmlFor="benchmark-queries" className="text-xs font-medium text-slate-700 block mb-1">
             Queries (one per line)
           </label>
           <textarea
+            id="benchmark-queries"
             rows={5}
             value={queriesText}
             onChange={(event) => setQueriesText(event.target.value)}
@@ -329,50 +350,59 @@ export default function Benchmark() {
 
         <div className="flex items-center justify-between">
           <div className="text-xs text-slate-500">
-            {running
-              ? `Running ${progress.current}/${progress.total}...`
-              : 'Ready'}
+            {benchmarkProgressLabel(running, progress)}
           </div>
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={exportJson}
-              disabled={!rows.length || running}
+              disabled={canExport === false}
+              aria-label="Export benchmark results as JSON"
               className="px-3 py-2 text-xs bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200 disabled:opacity-40"
             >
               Export JSON
             </button>
             <button
+              type="button"
               onClick={exportCsv}
-              disabled={!rows.length || running}
+              disabled={canExport === false}
+              aria-label="Export benchmark results as CSV"
               className="px-3 py-2 text-xs bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200 disabled:opacity-40"
             >
               Export CSV
             </button>
             <button
+              type="button"
               onClick={runBenchmark}
               disabled={running}
+              aria-label="Run benchmark"
               className="px-4 py-2 text-xs bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-40"
             >
-              {running ? 'Running...' : 'Run Benchmark'}
+              {benchmarkRunButtonLabel(running)}
             </button>
           </div>
         </div>
       </div>
 
-      {error && (
+      {error ? (
         <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-700">
           {error}
         </div>
-      )}
+      ) : null}
 
-      {summary && (
+      {summary ? (
         <div className="grid grid-cols-3 gap-4">
           <div className="bg-white border border-slate-200 rounded-xl p-4">
             <p className="text-xs text-slate-500">Success Ratio</p>
             <p className="text-xl font-semibold text-slate-900">
               {summary.successRatio.toFixed(1)}%
             </p>
-            <p className="text-xs text-slate-400">{summary.successCount}/{summary.count} successful</p>
+            <p className="text-xs text-slate-400">
+              {summary.successCount}
+              {' / '}
+              {summary.count}
+              {' successful'}
+            </p>
           </div>
           <div className="bg-white border border-slate-200 rounded-xl p-4">
             <p className="text-xs text-slate-500">Latency</p>
@@ -386,17 +416,22 @@ export default function Benchmark() {
             <p className="text-sm text-slate-900">Avg top score: {summary.avgTopScore.toFixed(4)}</p>
           </div>
         </div>
-      )}
+      ) : null}
 
-      {rows.length > 0 && (
+      {hasResults ? (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-100">
             <p className="text-sm font-semibold text-slate-800">Benchmark Results</p>
-            {meta && (
+            {meta ? (
               <p className="text-xs text-slate-400">
-                Started {meta.startedAt} · Profile {meta.profile} · Runs {meta.runCount}
+                {'Started '}
+                {meta.startedAt}
+                {' · Profile '}
+                {meta.profile}
+                {' · Runs '}
+                {meta.runCount}
               </p>
-            )}
+            ) : null}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -420,11 +455,7 @@ export default function Benchmark() {
                     <td className="px-3 py-2">{row.runIndex}</td>
                     <td className="px-3 py-2 max-w-[360px] truncate">{row.query}</td>
                     <td className="px-3 py-2">
-                      <span className={`text-xs px-2 py-1 rounded ${
-                        row.status === 'ok'
-                          ? 'bg-green-50 text-green-700'
-                          : 'bg-amber-50 text-amber-700'
-                      }`}>
+                      <span className={`text-xs px-2 py-1 rounded ${benchmarkStatusBadgeClass(row.status)}`}>
                         {row.status}
                       </span>
                     </td>
@@ -439,7 +470,7 @@ export default function Benchmark() {
             </table>
           </div>
         </div>
-      )}
+      ) : null}
     </div>
   )
 }

@@ -1,10 +1,12 @@
 import { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react'
+import PropTypes from 'prop-types'
 import {
   isCloudStack,
   cloudStackLabel,
   localStackLabel,
   activeIndexHint,
 } from '../pages/settings/inference-stack'
+import { stackLabelForCfg } from '../utils/ui-helpers'
 
 const InferenceStackContext = createContext(null)
 
@@ -32,7 +34,7 @@ export function InferenceStackProvider({ children }) {
 
   const cloudOn = useMemo(() => isCloudStack(cfg), [cfg])
   const stackLabel = useMemo(
-    () => (cloudOn ? cloudStackLabel(cfg) : localStackLabel(cfg)),
+    () => stackLabelForCfg(cloudOn, cfg, cloudStackLabel, localStackLabel),
     [cfg, cloudOn],
   )
   const indexHint = useMemo(() => activeIndexHint(cfg), [cfg])
@@ -55,6 +57,10 @@ export function InferenceStackProvider({ children }) {
       {children}
     </InferenceStackContext.Provider>
   )
+}
+
+InferenceStackProvider.propTypes = {
+  children: PropTypes.node.isRequired,
 }
 
 export function useInferenceStack() {

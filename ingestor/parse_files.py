@@ -218,20 +218,17 @@ def _row_to_rerank_text(
     return text
 
 
-def _row_to_text(
-    filename: str,
-    sheet_name: str,
-    headers: list[str],
-    row: pd.Series,
-    anchor_header: str | None = None,
-) -> str:
-    """P0 — self-contained key-value row chunk with optional anchor prefix."""
-    anchor_value = ""
-    if anchor_header and anchor_header in headers:
-        raw_anchor = str(row[anchor_header]).strip()
-        if not _cell_is_empty(raw_anchor):
-            anchor_value = raw_anchor
-    pairs = []
+def _row_anchor_value(row: pd.Series, anchor_header: str | None, headers: list[str]) -> str:
+    if not anchor_header or anchor_header not in headers:
+        return ""
+    raw_anchor = str(row[anchor_header]).strip()
+    if _cell_is_empty(raw_anchor):
+        return ""
+    return raw_anchor
+
+
+def _row_kv_pairs(headers: list[str], row: pd.Series, anchor_header: str | None) -> list[str]:
+    pairs: list[str] = []
     for h, v in zip(headers, row):
         if anchor_header and h == anchor_header:
             continue
@@ -241,6 +238,19 @@ def _row_to_text(
         if len(v_str) > 400:
             v_str = v_str[:400] + "..."
         pairs.append(f"{h}: {v_str}")
+    return pairs
+
+
+def _row_to_text(
+    filename: str,
+    sheet_name: str,
+    headers: list[str],
+    row: pd.Series,
+    anchor_header: str | None = None,
+) -> str:
+    """P0 — self-contained key-value row chunk with optional anchor prefix."""
+    anchor_value = _row_anchor_value(row, anchor_header, headers)
+    pairs = _row_kv_pairs(headers, row, anchor_header)
     if not pairs and not anchor_value:
         return ""
     body = " | ".join(pairs)
@@ -303,7 +313,8 @@ def _read_xlsx_frames_flatten_merges(filepath: str) -> dict[str, pd.DataFrame]:
     from openpyxl import load_workbook
     wb = load_workbook(filepath, data_only=True)
     for ws in wb.worksheets:
-        for mr in ws.merged_cells.ranges:
+        merge_ranges = list(ws.merged_cells.ranges)
+        for mr in merge_ranges:
             val = ws.cell(row=mr.min_row, column=mr.min_col).value
             rng = str(mr)
             ws.unmerge_cells(rng)
