@@ -49,16 +49,18 @@ def _merge_variant_hits(
         dense_hits = _dense_hits_from_chroma_result(res, vs.similarity_from_chroma_cosine_distance)
         sparse_hits = vs.db.search_bm25(query=query, n_results=fetch_n)
         if not vs.db._bm25_payload or not vs.db._bm25_payload.get("ids"):
-            vs._align_sparse_chunk_ids_from_dense(dense_hits, sparse_hits)
-        fused_hits = vs._weighted_reciprocal_rank_fusion(
+            vs.align_sparse_chunk_ids_from_dense(dense_hits, sparse_hits)
+        fused_hits = vs.weighted_reciprocal_rank_fusion(
             dense_hits,
             sparse_hits,
-            k=config.RRF_K,
-            weight_dense=config.RRF_WEIGHT_DENSE,
-            weight_sparse=config.RRF_WEIGHT_SPARSE,
+            vs.RrfFusionParams(
+                k=config.RRF_K,
+                weight_dense=config.RRF_WEIGHT_DENSE,
+                weight_sparse=config.RRF_WEIGHT_SPARSE,
+            ),
         )
         for hit in fused_hits:
-            key = vs._result_fusion_key(hit)
+            key = vs.result_fusion_key(hit)
             if key not in seen:
                 seen.add(key)
                 results.append(hit)

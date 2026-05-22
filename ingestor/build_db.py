@@ -36,6 +36,7 @@ from langchain_text_splitters import (
 )
 
 from core import config
+from core.chroma_collection import CHROMA_COSINE_METADATA
 from core.content_fingerprint import content_fingerprint
 from core.inference.hf_offline import configure_hf_offline, hf_model_kwargs
 from core.logger import log
@@ -159,7 +160,7 @@ def _setup_collection(client, embedding_fn, clean_first: bool):
         collection = client.create_collection(
             name=config.active_collection_name(),
             embedding_function=embedding_fn,
-            metadata={"hnsw:space": "cosine"},
+            metadata=CHROMA_COSINE_METADATA,
         )
         return collection, set()
 
@@ -182,7 +183,7 @@ def _setup_collection(client, embedding_fn, clean_first: bool):
         collection = client.create_collection(
             name=config.active_collection_name(),
             embedding_function=embedding_fn,
-            metadata={"hnsw:space": "cosine"},
+            metadata=CHROMA_COSINE_METADATA,
         )
         log.info("[2/5] Created new collection.")
         return collection, set()

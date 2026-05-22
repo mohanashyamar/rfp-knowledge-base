@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from parse_files import parse_file
 from core import config
+from core.chroma_collection import CHROMA_COSINE_METADATA
 from core.content_fingerprint import content_fingerprint
 from core.vectorstore import Qwen3EmbeddingFunction, _tokenize_for_bm25, bump_kb_revision_marker
 from rank_bm25 import BM25Okapi
@@ -54,7 +55,7 @@ def main():
         collection = client.create_collection(
             name=config.active_collection_name(),
             embedding_function=embed_fn,
-            metadata={"hnsw:space": "cosine"},
+            metadata=CHROMA_COSINE_METADATA,
         )
         print("Created new collection.")
 

@@ -256,7 +256,9 @@ export default function KnowledgeBase() {
         onIngest={handleIngest}
         onWipe={() => setConfirmClean(true)}
       />
-      <KbJobLog job={job} logRef={logRef} onDismiss={() => setJob(null)} />
+      {job ? (
+        <KbJobLog job={job} logRef={logRef} onDismiss={() => setJob(null)} />
+      ) : null}
     </div>
   )
 }

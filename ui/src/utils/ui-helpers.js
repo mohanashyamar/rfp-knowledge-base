@@ -371,57 +371,7 @@ export function buildGeminiChatModelOptions(geminiChatModels, fallbackModel) {
   return models.map((modelName) => ({ value: modelName, label: modelName }))
 }
 
-function validateLlmProvider(cfg, cloudOn) {
-  const llmProvider = (cfg.LLM_PROVIDER || '').toLowerCase()
-  if (llmProvider === '') {
-    return null
-  }
-  const cloudLlms = ['openai', 'anthropic', 'groq', 'gemini']
-  if (cloudOn && llmProvider === 'ollama') {
-    return 'Ollama is not allowed when cloud inference is enabled.'
-  }
-  if (cloudOn === false && cloudLlms.includes(llmProvider)) {
-    return 'Cloud LLM providers require cloud inference to be enabled. Use Ollama or leave LLM disabled.'
-  }
-  return null
-}
-
-function validateCloudStack(cfg) {
-  const tirOn = parseConfigFlag(cfg.TIR_ENABLED)
-  const embed = (cfg.EMBEDDING_PROVIDER || '').toLowerCase()
-  const rerank = (cfg.RERANK_PROVIDER || '').toLowerCase()
-  if (tirOn === false && embed !== 'gemini') {
-    return 'Cloud stack requires TIR or Gemini embedding.'
-  }
-  if (tirOn === false && rerank === 'local') {
-    return 'Cloud stack requires Gemini or Jina reranking (not local).'
-  }
-  if (tirOn && Boolean(cfg.TIR_API_KEY) === false) {
-    return 'TIR requires TIR_API_KEY.'
-  }
-  if (tirOn && Boolean(cfg.TIR_EMBED_URL) === false) {
-    return 'TIR requires TIR_EMBED_URL.'
-  }
-  if ((embed === 'gemini' || rerank === 'gemini') && Boolean(cfg.GEMINI_API_KEY) === false) {
-    return 'Gemini requires GEMINI_API_KEY.'
-  }
-  if (rerank === 'jina' && Boolean(cfg.JINA_API_KEY) === false) {
-    return 'Jina rerank requires JINA_API_KEY.'
-  }
-  return null
-}
-
-export function validateSettingsBeforeSave(cfg) {
-  const cloudOn = parseConfigFlag(cfg.CLOUD_INFERENCE_ENABLED)
-  const llmError = validateLlmProvider(cfg, cloudOn)
-  if (llmError) {
-    return llmError
-  }
-  if (cloudOn) {
-    return validateCloudStack(cfg)
-  }
-  return null
-}
+export { validateSettingsBeforeSave } from './settings-validation.js'
 
 export function ingestFileKey(file) {
   return `${file.name}-${file.status}-${file.ext ?? ''}`
@@ -565,27 +515,6 @@ export function jobStatusBadgeText(status) {
   return ' Running'
 }
 
-export function resolveSettingsSaveToastMessage(data) {
-  if (data.restart_required) {
-    const keys = (data.restart_required_keys || []).join(', ') || 'model settings'
-    return { type: 'success', msg: `Settings saved — restart required (${keys}).` }
-  }
-  if (data.reingest_recommended) {
-    if (data.applied_live) {
-      return {
-        type: 'success',
-        msg: 'Settings saved and applied live. Re-run ingest for chunk changes to take effect.',
-      }
-    }
-    return { type: 'success', msg: 'Settings saved. Re-run ingest for chunk changes to take effect.' }
-  }
-  if (data.applied_live) {
-    return { type: 'success', msg: 'Settings saved and applied live.' }
-  }
-  if ((data.changed_keys || []).length === 0) {
-    return { type: 'success', msg: 'No changes to save.' }
-  }
-  return { type: 'success', msg: 'Settings saved.' }
-}
+export { resolveSettingsSaveToastMessage } from './settings-toast.js'
 
 export * from './ui-display-helpers.js'

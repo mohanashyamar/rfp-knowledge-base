@@ -7,33 +7,39 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from core.vectorstore import VectorStoreManager
+from core.vectorstore_chroma import validate_collection_dimensions
 
 
 class VectorstoreDimensionValidationTestCase(unittest.TestCase):
     def test_validate_accepts_numpy_embedding_probe(self) -> None:
-        mgr = VectorStoreManager()
-        mgr._collection = MagicMock()
-        mgr._collection.count.return_value = 1
-        mgr._collection.get.return_value = {
+        collection = MagicMock()
+        collection.count.return_value = 1
+        collection.get.return_value = {
             "embeddings": np.array([np.zeros(768, dtype=np.float32)]),
         }
-        mgr._embed_fn_query = MagicMock()
-        mgr._embed_fn_query.get_embedding_dimension.return_value = 768
-        self.assertTrue(mgr._validate_collection_dimensions("models/bge-base-en-v1.5"))
+        embed_fn_query = MagicMock()
+        embed_fn_query.get_embedding_dimension.return_value = 768
+        ok, message = validate_collection_dimensions(
+            collection, embed_fn_query, "models/bge-base-en-v1.5",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(message, "")
 
     def test_validate_rejects_dimension_mismatch(self) -> None:
-        mgr = VectorStoreManager()
-        mgr._collection = MagicMock()
-        mgr._collection.count.return_value = 1
-        mgr._collection.get.return_value = {
+        collection = MagicMock()
+        collection.count.return_value = 1
+        collection.get.return_value = {
             "embeddings": np.array([np.zeros(384, dtype=np.float32)]),
         }
-        mgr._embed_fn_query = MagicMock()
-        mgr._embed_fn_query.get_embedding_dimension.return_value = 768
-        with patch("core.vectorstore.config") as mock_config:
+        embed_fn_query = MagicMock()
+        embed_fn_query.get_embedding_dimension.return_value = 768
+        with patch("core.vectorstore_chroma.config") as mock_config:
             mock_config.active_collection_name.return_value = "rfp_knowledge"
-            self.assertFalse(mgr._validate_collection_dimensions("models/bge-small-en-v1.5"))
+            ok, message = validate_collection_dimensions(
+                collection, embed_fn_query, "models/bge-small-en-v1.5",
+            )
+        self.assertFalse(ok)
+        self.assertIn("dimension mismatch", message.lower())
 
 
 if __name__ == "__main__":

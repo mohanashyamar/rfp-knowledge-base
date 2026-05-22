@@ -147,13 +147,16 @@ export default function LogPanel() {
     const ts   = () => new Date().toTimeString().slice(0, 8)
     const fmt = (args) => args.map(formatConsoleArg).join(' ')
 
+    const enqueueUiLog = (entry) => {
+      queueMicrotask(() => addEntry(entry))
+    }
     console.error = (...args) => {
       orig.error(...args)
-      addEntry({ time: ts(), level: 'ERROR', module: '', message: fmt(args), source: 'UI' })
+      enqueueUiLog({ time: ts(), level: 'ERROR', module: '', message: fmt(args), source: 'UI' })
     }
     console.warn = (...args) => {
       orig.warn(...args)
-      addEntry({ time: ts(), level: 'WARNING', module: '', message: fmt(args), source: 'UI' })
+      enqueueUiLog({ time: ts(), level: 'WARNING', module: '', message: fmt(args), source: 'UI' })
     }
 
     return () => {
